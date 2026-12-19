@@ -656,6 +656,25 @@ test("a session with changes and no PRs keeps its file dock without PR nodules",
   assert.doesNotMatch(screen, /\bPRS\b|PR #/);
 });
 
+test("advisor sits below lead and stays inspectable after retracting onto its pad", () => {
+  const active = stageDemo();
+  const dormant = stageDemo(180, 80, store => {
+    store.allEvents = store.allEvents.filter(ev => ev.layer !== "fable" || ev.event !== "start");
+  });
+  assert.ok(active.hud.fableActive);
+  assert.ok(!dormant.hud.fableActive && dormant.hud.mcp.fableDoneAt > 0);
+  assert.ok(FIXED_NOW - dormant.hud.mcp.fableDoneAt > 15_000);
+  const raised = active.draw(0);
+  assert.ok(raised.advisor.cellY > raised.lead.cellY);
+  assert.ok(dormant.draw(0).advisor.cellY > raised.advisor.cellY);
+  for (const { app, draw, store } of [active, dormant]) {
+    const { cellX, cellY } = draw(0).advisor;
+    assert.match(draw(0, { x: cellX, y: cellY }).hoverTip?.title ?? "", /^ADVISOR ·/);
+    app.click(cellX, cellY);
+    assert.match(store.detail?.title ?? "", /^Advisor \(/);
+  }
+});
+
 test("orbit preserves stage scale, bounds and deterministic tier positions at ±36 degrees", () => {
   const { app, draw, store, rect } = stageDemo();
   const initial = app.screen();
