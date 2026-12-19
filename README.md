@@ -24,7 +24,7 @@ A native isometric 3D terminal HUD for AI coding agents, pull requests, file cha
 
 - The 3D stage combines truecolor pixels with a 2x4 Braille grid in each cell.
 - Pull requests sit above their file changes. Green means OPEN, red means CLOSED, and purple means MERGED. After a merge, the stage hides changes until the next edit. Reference PRs stay separate.
-- Rotate the view through 360 degrees with the keyboard, mouse, or auto-orbit. One bird flies for each agent that runs inference.
+- Rotate the view through 360 degrees with the keyboard, mouse, or auto-orbit. Spiraling flock trails mark each agent that runs inference.
 - Use the Live Panel to switch between Traces, Swarm, and Flow. In a narrow sidebar, the panel sits below the stage.
 - Compare sessions, pin one for inspection, or follow the active Rex tab in a split or floating dock.
 

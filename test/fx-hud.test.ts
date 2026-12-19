@@ -920,19 +920,15 @@ test("unified LEAD spans, native subagents, burn rate, ROUTE decision, and tui/a
   assert.ok(snap.screen.join("\n").includes("LEAD"));
 });
 
-test("one live bird per channel until its flight ends", () => {
+test("flock trails throttle by interval and accumulate smooth multi-bird spirals", () => {
   const particles = new IsoParticleSystem();
-  const emit = (time: number) => particles.emitFlockBird("lead", 100, time, 0, 0, 10, 5, PALETTE.neon);
-  for (const time of [0, 100, 300, 500, 1000]) emit(time);
-  assert.equal(particles.liveBirds.length, 1);
-  assert.equal(particles.liveBirds[0]?.bornMs, 0);
-  const duration = particles.liveBirds[0]!.durationMs;
-  emit(duration);
-  assert.equal(particles.liveBirds.length, 1);
-  assert.equal(particles.liveBirds[0]?.bornMs, duration);
+  const emit = (time: number) => particles.emitFlockBird("lead", 200, time, 0, 0, 10, 5, PALETTE.neon);
+  for (const time of [0, 50, 150, 200, 350, 400, 600]) emit(time);
+  assert.equal(particles.liveBirds.length, 4);
+  assert.deepEqual(particles.liveBirds.map(b => b.bornMs), [0, 200, 400, 600]);
 });
 
-test("only inferring agents emit birds, while tool activity keeps its dots", () => {
+test("only inferring agents emit flock trails, while tool activity keeps its dots", () => {
   const { hud, rect } = stageDemo(130, 38);
   const worker = hud.workers[0];
   assert.ok(worker);
@@ -957,7 +953,7 @@ test("only inferring agents emit birds, while tool activity keeps its dots", () 
     }
     return particles;
   };
-  const channels = (sys: IsoParticleSystem) => sys.liveBirds.map(b => b.channel).toSorted();
+  const channels = (sys: IsoParticleSystem) => [...new Set(sys.liveBirds.map(b => b.channel))].toSorted();
   const agents = ["flock-advisor", "flock-route", "flock-wk-first", "flock-wk-second"];
   const withLead = [...agents, "flock-lead-a"].toSorted();
   assert.deepEqual(channels(render("thinking")), withLead);
@@ -968,6 +964,35 @@ test("only inferring agents emit birds, while tool activity keeps its dots", () 
   assert.deepEqual(channels(idle), agents);
   assert.deepEqual(channels(render("idle", false)), ["flock-wk-first", "flock-wk-second"]);
   assert.ok(tool.liveDots.length > idle.liveDots.length);
+});
+
+test("stage labels stay anchored without jitter during heavy particle, flock, and tool motion", () => {
+  const phases: ReadonlyArray<"thinking" | "tool"> = ["thinking", "tool"];
+  for (const neonPhase of phases) {
+    const store = createInitialStore({ ...baseOpts(), reducedMotion: false });
+    seedDemoStore(store, FIXED_NOW);
+    const id = store.activeSessionId;
+    assert.ok(id);
+    const snap = store.sessionCache.get(id);
+    assert.ok(snap);
+    store.sessionCache.set(id, { ...snap, phase: neonPhase });
+    const bundle = createHudAppBundle(store, { ...baseOpts(), reducedMotion: false }, { now: () => FIXED_NOW });
+    const app = createTestApp({ ...bundle.options, columns: 120, rows: 34 });
+    const labels = ["LEAD", "JEV", "ADVISOR", "PRS 1 · 1 REF", "CHANGES 3f", "pixel", "layout", "rex", "tests", "trace", "scout",
+      ...(neonPhase === "tool" ? ["edit", "grep", "shell"] : [])];
+    const positions = (screen: readonly string[]) => labels.map((label) => {
+      const row = screen.findIndex((line, i) => i >= 5 && i < screen.length - 3 && line.includes(label));
+      const col = row >= 0 ? screen[row]!.indexOf(label) : -1;
+      return `${label}@${col},${row}`;
+    });
+    for (let i = 0; i < 30; i += 1) app.advance(33);
+    const baseline = positions(app.screen());
+    for (const entry of baseline) assert.ok(!entry.endsWith("@-1,-1"), `expected visible label ${entry}`);
+    for (let step = 1; step <= 12; step += 1) {
+      app.advance(100);
+      assert.deepEqual(positions(app.screen()), baseline, `label jitter detected during ${neonPhase} at step ${step}`);
+    }
+  }
 });
 
 test("in-flight 3D flying dots and spiraling flock finish entering destination after stage turns idle", () => {

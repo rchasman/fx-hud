@@ -58,12 +58,22 @@ export class BrailleOverlay {
     }
   }
 
-  coversStructure(x: number, y: number): boolean {
-    const col = x - this.ox;
-    const row = y - this.oy;
-    if (col < 0 || col >= this.cols || row < 0 || row >= this.rows) return false;
-    const priority = this.prio[row * this.cols + col] ?? 0;
-    return priority >= 2 && priority <= 5;
+  snapshotStructure(): (x: number, y: number) => boolean {
+    const ox = this.ox;
+    const oy = this.oy;
+    const cols = this.cols;
+    const rows = this.rows;
+    const frozen = new Uint8Array(cols * rows);
+    for (let i = 0; i < frozen.length; i += 1) {
+      const priority = this.prio[i] ?? 0;
+      if (priority >= 2 && priority <= 5) frozen[i] = 1;
+    }
+    return (x: number, y: number): boolean => {
+      const col = x - ox;
+      const row = y - oy;
+      if (col < 0 || col >= cols || row < 0 || row >= rows) return false;
+      return frozen[row * cols + col] === 1;
+    };
   }
 
   occludePx(px: number, py: number): void {
@@ -240,9 +250,6 @@ export class IsoParticleSystem {
     hue: number,
     speedMultiplier = 1,
   ): void {
-    const existing = this.birds.find(bird => bird.channel === channel);
-    if (existing && timeMs - existing.bornMs < existing.durationMs) return;
-    if (existing) this.birds = this.birds.filter(bird => bird !== existing);
     const prev = this.lastEmit.get(channel) ?? -1e9;
     if (timeMs - prev < intervalMs) {
       return;
@@ -611,7 +618,7 @@ const drawFlockBird = (
   progress: number,
   timeMs: number,
 ): void => {
-  for (let tail = 5; tail >= 0; tail -= 1) {
+  for (let tail = 7; tail >= 0; tail -= 1) {
     const t = progress - tail * 0.016;
     if (t < 0 || t > 1) {
       continue;
@@ -623,14 +630,9 @@ const drawFlockBird = (
     }
     const fadeIn = Math.min(1, t / 0.14);
     if (tail === 0) {
-      const wingSpan = 2.4;
-      const wingFlap = Math.sin(timeMs / 85 + bird.wavePhase) * 1.8;
-      const wingHue = mixRgb(bird.hue, WHITE, 0.35);
-      overlay.lineFromPx(pt.px, pt.py, pt.px - wingSpan, pt.py + wingFlap, wingHue, 5);
-      overlay.lineFromPx(pt.px, pt.py, pt.px + wingSpan, pt.py + wingFlap, wingHue, 5);
-      drawParticleHead(surface, cam, pt.px, pt.py, mixRgb(bird.hue, WHITE, 0.55), fadeIn);
+      drawParticleHead(surface, cam, pt.px, pt.py, bird.hue, fadeIn);
     } else {
-      const share = (1 - tail / 6) ** 1.4 * fadeIn;
+      const share = (1 - tail / 8) ** 1.4 * fadeIn;
       overlay.dotFromPx(pt.px, pt.py, mixRgb(PALETTE.ground, bird.hue, share), 4);
     }
   }
@@ -793,6 +795,7 @@ export interface IsoStageAnchors {
   readonly workers: ReadonlyArray<WorkerAnchor>;
   readonly hoverTip: IsoHoverTip | null;
   readonly structure?: (x: number, y: number) => boolean;
+  readonly cellLuma?: (x: number, y: number) => number;
 }
 
 /** Places 1..6 parallel LEAD tools in a clean floating 3D arc around LEAD's upper-left sky. */
@@ -1125,13 +1128,7 @@ export const drawIsoHierarchyPixels = (
 
   drawBlueprint(cam, stages);
 
-  // Compaction reset wave sweeping outward across the floor when context drops sharply
   const compactionProgress = particleSystem.observeContextRatio(ctxVal, timeMs, reducedMotion);
-  if (compactionProgress !== null) {
-    const waveSide = 10 + compactionProgress * 44;
-    const waveAlpha = (1 - compactionProgress) * 0.95;
-    drawDiamondRing(cam, 0, 0, waveSide, 0.3, mixRgb(PALETTE.ok, PALETTE.neon, 0.35), waveAlpha, false);
-  }
 
   // Low-intensity floor pools cast beneath active stages (LEAD shifts warm under high context pressure)
   const floorPool = (wx: number, wy: number, hue: number, strength: number, radius = 8) => {
@@ -1287,6 +1284,7 @@ export const drawIsoHierarchyPixels = (
     ? toScreenCell(projectPx(cam, horizonSide * 0.55, -horizonSide * 0.55, horizonZ))
     : null;
 
+  const motionOverlayPasses: Array<() => void> = [];
   queue(0, 0, () => {
     // LEAD command deck
     drawSolidShadow(surface, cam, 0, 0, 12.0, 0, 6.0);
@@ -1370,9 +1368,11 @@ export const drawIsoHierarchyPixels = (
     if (leadActive) {
       const z = 6 + leadTotalTall + 2.25;
       const crown = projectPx(cam, 0, 0, z);
-      drawOctahedron(cam, 0, 0, z, 1.6, reducedMotion ? 0.35 : timeMs / 950, leadHue);
-      overlay.dotFromPx(crown.px, crown.py, WHITE, 5);
-      surface.splat(crown.px, crown.py, leadHue, 0.18, glowRadius, clip);
+      motionOverlayPasses.push(() => {
+        drawOctahedron(cam, 0, 0, z, 1.6, reducedMotion ? 0.35 : timeMs / 950, leadHue);
+        overlay.dotFromPx(crown.px, crown.py, WHITE, 5);
+        surface.splat(crown.px, crown.py, leadHue, 0.18, glowRadius, clip);
+      });
     }
   });
 
@@ -1403,24 +1403,27 @@ export const drawIsoHierarchyPixels = (
       const satBob = reducedMotion ? 0 : Math.sin(timeMs / 260 + idx * 1.35) * 0.55;
       const cx = slot[0];
       const cy = slot[1];
-      const cz = slot[2] + satBob;
+      const restingZ = slot[2];
+      const cz = restingZ + satBob;
       const spinA = reducedMotion ? 0.35 + idx * 0.6 : timeMs / (540 + idx * 70) + idx * 1.1;
 
-      queue(cx, cy, () => drawBrailleDodecahedron(overlay, cam, cx, cy, cz, baseRadius * satPop, spinA, PALETTE.neon));
-      drawGlowingArc(
-        cam,
-        [-2, 1, 6.0 + leadTotalTall * 0.72],
-        [cx, cy, cz],
-        1.8 + (idx % 2) * 0.7,
-        PALETTE.neon,
-        true,
-      );
+      motionOverlayPasses.push(() => {
+        drawBrailleDodecahedron(overlay, cam, cx, cy, cz, baseRadius * satPop, spinA, PALETTE.neon);
+        drawGlowingArc(
+          cam,
+          [-2, 1, 6.0 + leadTotalTall * 0.72],
+          [cx, cy, cz],
+          1.8 + (idx % 2) * 0.7,
+          PALETTE.neon,
+          true,
+        );
+      });
 
       const labelShort = truncate(toolEntry.name.replace(/_file$|_files$/, ""), 7);
       const detailShort = toolEntry.target ? truncate(toolEntry.target, 16) : "";
-      const satLabelCell = toScreenCell(projectPx(cam, cx, cy, cz - baseRadius - 1.4));
+      const satLabelCell = toScreenCell(projectPx(cam, cx, cy, restingZ - baseRadius - 1.6));
       toolSatAnchors.push({
-        ...toScreenCell(projectPx(cam, cx, cy, cz)),
+        ...toScreenCell(projectPx(cam, cx, cy, restingZ)),
         labelX: satLabelCell.cellX,
         labelY: satLabelCell.cellY,
         label: labelShort,
@@ -1429,13 +1432,15 @@ export const drawIsoHierarchyPixels = (
       toolSatWorlds.push({ id: toolEntry.id, name: labelShort, detail: detailShort, pos: [cx, cy, cz] });
     }
   } else if (hud.neonPhase === "writing" && !reducedMotion) {
-    const crownBase = 6.0 + leadTotalTall + 1.0;
-    for (let ringIdx = 0; ringIdx < 2; ringIdx += 1) {
-      const p = (timeMs / 1_350 + ringIdx * 0.5) % 1;
-      const ringSide = leadSide * (0.5 + p * 1.2);
-      const ringCol = mixRgb(PALETTE.ok, PALETTE.neon, 0.35);
-      drawDiamondRing(cam, 0, 0, ringSide, crownBase + p * 3.4, ringCol, (1 - p) * 0.9, false, (1 - p) * 0.35);
-    }
+    motionOverlayPasses.push(() => {
+      const crownBase = 6.0 + leadTotalTall + 1.0;
+      for (let ringIdx = 0; ringIdx < 2; ringIdx += 1) {
+        const p = (timeMs / 1_350 + ringIdx * 0.5) % 1;
+        const ringSide = leadSide * (0.5 + p * 1.2);
+        const ringCol = mixRgb(PALETTE.ok, PALETTE.neon, 0.35);
+        drawDiamondRing(cam, 0, 0, ringSide, crownBase + p * 3.4, ringCol, (1 - p) * 0.9, false, (1 - p) * 0.35);
+      }
+    });
   }
 
   // 4. JEV Switch / Batch Scanner / Risk Beacon on LEAD's Outbound Rail (with 15s quiet cooldown!)
@@ -1813,7 +1818,33 @@ export const drawIsoHierarchyPixels = (
 
   for (const pass of passes.toSorted((a, b) => a.depth - b.depth)) pass.paint();
 
-  // 7. Inference birds and tool traffic
+  // Freeze static geometry & luminance before painting ephemeral motion so labels never jitter.
+  const staticStructure = overlay.snapshotStructure();
+  const lumaCols = rect.columns;
+  const lumaRows = rect.rows;
+  const lumaOx = rect.x;
+  const lumaOy = rect.y;
+  const staticLumaGrid = new Float32Array(lumaCols * lumaRows);
+  for (let row = 0; row < lumaRows; row += 1) {
+    for (let col = 0; col < lumaCols; col += 1) {
+      staticLumaGrid[row * lumaCols + col] = surface.cellLuma(lumaOx + col, lumaOy + row);
+    }
+  }
+  const staticCellLuma = (x: number, y: number): number => {
+    const col = x - lumaOx;
+    const row = y - lumaOy;
+    if (col < 0 || col >= lumaCols || row < 0 || row >= lumaRows) return 0;
+    return staticLumaGrid[row * lumaCols + col] ?? 0;
+  };
+
+  if (compactionProgress !== null) {
+    const waveSide = 10 + compactionProgress * 44;
+    const waveAlpha = (1 - compactionProgress) * 0.95;
+    drawDiamondRing(cam, 0, 0, waveSide, 0.3, mixRgb(PALETTE.ok, PALETTE.neon, 0.35), waveAlpha, false);
+  }
+  for (const paintMotion of motionOverlayPasses) paintMotion();
+
+  // 7. Inference flock trails and tool traffic
   if (reducedMotion) {
     particleSystem.clear();
   } else {
@@ -2309,7 +2340,8 @@ export const drawIsoHierarchyPixels = (
     prLabel: prFoot && toScreenCell(prFoot),
     workers: workerAnchors,
     hoverTip,
-    structure: (x, y) => overlay.coversStructure(x, y) || Boolean(overFiles?.(x, y) || overPrs?.(x, y)),
+    structure: (x, y) => staticStructure(x, y) || Boolean(overFiles?.(x, y) || overPrs?.(x, y)),
+    cellLuma: staticCellLuma,
   };
 };
 
@@ -2529,7 +2561,7 @@ export const renderIsoHierarchyOverlay = (
     let luma = 0;
     for (let c = x; c < x + w; c += 1) {
       if (anchors.structure?.(c, y)) return false;
-      luma += surface?.cellLuma(c, y) ?? 0;
+      luma += anchors.cellLuma?.(c, y) ?? surface?.cellLuma(c, y) ?? 0;
     }
     return luma <= 0.24 * w;
   };
