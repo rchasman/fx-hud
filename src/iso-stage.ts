@@ -492,6 +492,78 @@ const outlineSolidBox = (
   edge(overlay, top[front]!, bot[front]!, edgeHex, priority);
 };
 
+const drawSolidOctahedron = (
+  surface: PixelSurface,
+  overlay: BrailleOverlay,
+  cam: IsoCamera,
+  wx: number,
+  wy: number,
+  wz: number,
+  radius: number,
+  halfHeight: number,
+  hue: number,
+  active: boolean,
+  lit = 0,
+): void => {
+  const top = projectPx(cam, wx, wy, wz + halfHeight);
+  const bottom = projectPx(cam, wx, wy, wz - halfHeight);
+  const belt = Array.from({ length: 4 }, (_, i) => {
+    const angle = Math.PI / 4 + i * Math.PI / 2;
+    return projectPx(cam, wx + radius * Math.cos(angle), wy + radius * Math.sin(angle), wz);
+  });
+  const violet = active ? hue : mixRgb(hue, 0x302051, 0.44);
+  const glint = mixRgb(violet, WHITE, 0.52 + lit);
+  const facet = (a: Point, b: Point, tip: Point, color: number, ridge: number) => {
+    const area = (b.px - a.px) * (tip.py - a.py) - (b.py - a.py) * (tip.px - a.px);
+    if (area <= 0) return;
+    const shade = mixRgb(color, WHITE, lit);
+    fillQuad(cam.clip, [a, b, tip, tip], (x, y) => {
+      surface.dot(x, y, shade, 1);
+      overlay.occludePx(x, y);
+    });
+    edge(overlay, a, tip, ridge, 4);
+    edge(overlay, b, tip, ridge, 4);
+    edge(overlay, a, b, violet, 3);
+  };
+  for (const [i, a] of belt.entries()) {
+    const b = belt[(i + 1) % belt.length]!;
+    const left = a.px + b.px < 2 * top.px;
+    facet(a, b, top, left ? mixRgb(violet, WHITE, 0.62) : mixRgb(violet, 0x6014ff, 0.55), glint);
+    facet(b, a, bottom, mixRgb(violet, 0x21064a, left ? 0.55 : 0.82), violet);
+  }
+  overlay.dotFromPx(top.px, top.py, active ? WHITE : glint, 5);
+};
+
+const drawTiltedGyroRing = (
+  overlay: BrailleOverlay,
+  cam: IsoCamera,
+  wx: number,
+  wy: number,
+  wz: number,
+  radius: number,
+  tiltX: number,
+  phaseRad: number,
+  hue: number,
+  alpha: number,
+): void => {
+  const cos = Math.cos(phaseRad);
+  const sin = Math.sin(phaseRad);
+  const ink = mixRgb(PALETTE.ground, hue, alpha);
+  const point = (index: number) => {
+    const angle = index * Math.PI / 24;
+    const x = radius * Math.cos(angle);
+    const y = radius * Math.sin(angle);
+    const tiltedY = y * Math.cos(tiltX);
+    return projectPx(cam, wx + x * cos - tiltedY * sin, wy + x * sin + tiltedY * cos, wz + y * Math.sin(tiltX));
+  };
+  let previous = point(0);
+  for (let i = 1; i <= 48; i += 1) {
+    const next = point(i);
+    edge(overlay, previous, next, ink, 3);
+    previous = next;
+  }
+};
+
 const drawOctahedron = (
   cam: IsoCamera,
   wx: number,
@@ -1011,7 +1083,11 @@ export const drawIsoHierarchyPixels = (
   const leadTotalTall = 4.2 + Math.max(0.08, ctxVal) * 10.5;
   const advX = 16;
   const advY = -9.5;
-  const advTerraceZ = 9.8;
+  const advisorEngaged = hud.fableActive || advisorSelected ||
+    (hud.mcp.fableDoneAt > 0 && hud.now - hud.mcp.fableDoneAt < 15_000);
+  const advFocusZ = advisorEngaged ? 8.0 : 2.1;
+  const advFocus: readonly [number, number, number] = [advX, advY, advFocusZ];
+  const advRadius = advisorEngaged ? 2.7 : 1.45;
   const jevX = 12.5;
   const jevY = 6.5;
   const jevZ = 4.2;
@@ -1036,7 +1112,9 @@ export const drawIsoHierarchyPixels = (
   ];
   if (swarmHasData && !slots.length) stages.push({ wx: 5, wy: 16, radius: 4, low: -1, high: 8 });
   if (routeHasData) stages.push({ wx: jevX, wy: jevY, radius: 5, low: -1, high: 8 });
-  if (advisorHasData) stages.push({ wx: advX, wy: advY, radius: 6, low: -2, high: advTerraceZ + 13 });
+  if (advisorHasData) stages.push({
+    wx: advX, wy: advY, radius: advisorEngaged ? 5.5 : 4.2, low: -2, high: advisorEngaged ? advFocusZ + 6.5 : 5,
+  });
   if (files.length) stages.push({ wx: dockX, wy: dockY, radius: dockSide / 2, low: -dockSide * 0.24, high: 8 });
   if (prs.length) stages.push({ wx: prDockX, wy: prDockY, radius: prSide / 2, low: -prSide * 0.24 - 3, high: 8 });
   const pivotX = stages.reduce((sum, stage) => sum + stage.wx, 0) / stages.length;
@@ -1073,7 +1151,8 @@ export const drawIsoHierarchyPixels = (
   const leadCell = toScreenCell(projectPx(cam, 0, 0, 6.5 + leadTotalTall * 0.6));
   const routeCell = toScreenCell(projectPx(cam, jevX, jevY, jevZ + 1.2));
   const swarmCell = toScreenCell(projectPx(cam, swarmX.center, swarmY.center, 4));
-  const advisorCell = toScreenCell(projectPx(cam, advX, advY, advTerraceZ + 5.5));
+  const advisorPoint = projectPx(cam, ...advFocus);
+  const advisorCell = toScreenCell(advisorPoint);
 
   const columns = Math.min(4, files.length);
   const fileSlots = files.reduce<readonly NoduleSlot<FileNoduleAnchor>[]>((placed, path: string, i) => {
@@ -1146,12 +1225,6 @@ export const drawIsoHierarchyPixels = (
   if (hud.fableActive) floorPool(advX, advY, PALETTE.fable, 0.085);
   if (openPrs.length) floorPool(prDockX, prDockY, PALETTE.ok, 0.08, prSide * 0.7);
   if (files.length) floorPool(dockX, dockY, PALETTE.ok, 0.075, dockSide * 0.7);
-
-  const advTotalTok = hud.mcp.fableInTokens + hud.mcp.fableOutTokens;
-  const advMonoSide = advisorHasData
-    ? Math.min(5.2, 3.8 + Math.log10(Math.max(100, advTotalTok) / 100) * 0.45)
-    : 3.8;
-  const advDeckSide = Math.max(7.2, advMonoSide + 2.4);
 
   const passes: Array<{ depth: number; paint: () => void }> = [];
   const queue = (wx: number, wy: number, paint: () => void) => {
@@ -1248,19 +1321,19 @@ export const drawIsoHierarchyPixels = (
 
   const retColor = hud.returnBusActive ? PALETTE.ok : 0x1c3035;
   if (advisorHasData) {
-    // Counsel arc rises UP from LEAD -> ADVISOR; advice returns DOWN in emerald
-    const directAdvHue = hud.fableActive ? PALETTE.fable : advisorSelected ? PALETTE.jev : 0x2a3950;
+    const routeHue = advisorSelected ? PALETTE.jev : 0x2a3950;
+    const directAdvHue = hud.fableActive ? PALETTE.fable : routeHue;
     drawGlowingArc(
       cam,
       [3, -1, 10.5],
-      [advX - 2.5, advY + 1.0, advTerraceZ + 2.2],
+      advFocus,
       3.2,
       directAdvHue,
       hud.fableActive || advisorSelected,
     );
     drawGlowingArc(
       cam,
-      [advX - 2.0, advY - 1.5, advTerraceZ + 5.0],
+      advFocus,
       [2, -3, 13.0],
       3.6,
       retColor,
@@ -1496,7 +1569,7 @@ export const drawIsoHierarchyPixels = (
       }
       const gates = [
         { point: projectPx(cam, 5.5, 16.5, 3.8), routed: swarmBranchLit },
-        { point: projectPx(cam, advX - 3.5, advY + 1.5, advTerraceZ + 1.5), routed: advisorBranchLit },
+        { point: advisorPoint, routed: advisorBranchLit },
         { point: projectPx(cam, 3.5, 1.5, 9.8), routed: inlineBranchLit },
       ];
       for (const { point, routed } of gates) {
@@ -1703,117 +1776,39 @@ export const drawIsoHierarchyPixels = (
     }
   }
 
-  // 6. TIER 1 UPPER SANCTUM: ADVISOR Elevated Stepped Violet Spire + Effort Halo Rings (above LEAD)
+  // 6. Advisor crystal and effort rings
   if (advisorHasData) {
     queue(advX, advY, () => {
-      const advPop = particleSystem.popScale("stage:advisor", timeMs, reducedMotion);
-      const eff = effortCount(hud.fableActive ? hud.mcp.fableActiveEffort : hud.mcp.fableLastEffort);
-      const hoverGap = hud.fableActive && !reducedMotion ? 1.0 + Math.sin(timeMs / 340) * 0.45 : 0.6;
-      const baseZ = advTerraceZ * advPop + hoverGap;
-      const totalTall = (4.6 + Math.min(5.8, Math.log10(Math.max(500, advTotalTok) / 500) * 2.6)) * advPop;
-      const lowerTall = totalTall * 0.52;
-      const midTall = totalTall * 0.32;
-      const crownTall = Math.max(1.0, totalTall - lowerTall - midTall);
-      const fablePulse =
-        (hud.fableActive && !reducedMotion ? 0.18 + 0.14 * Math.sin(timeMs / 240) : 0) + (hoverAdvisor ? 0.3 : 0);
+      const side = advisorEngaged ? 7.2 : 5.6;
+      const rim = hud.fableActive ? PALETTE.fable : 0x453969;
+      drawDiamondRing(cam, advX, advY, advisorEngaged ? 4.4 : 3.2, 0.05, PALETTE.fable,
+        advisorEngaged ? 0.42 : 0.22, !advisorEngaged);
+      drawSolidIsoBox(surface, cam, advX, advY, side, 0, 0.65, 0x1e1b30, 0x141224, 0x0c0b16);
+      outlineSolidBox(overlay, cam, advX, advY, side, 0, 0.65, rim);
 
-      const underside = advTerraceZ * advPop - 1.2;
-      const floor = projectPx(cam, advX, advY, 0.05);
-      const terrace = projectPx(cam, advX, advY, underside);
-      edge(overlay, terrace, floor, 0x5a468c, 2, true);
-      drawDiamondRing(cam, advX, advY, 2.6, 0.05, PALETTE.fable, 0.35, true);
-      // Upper sanctum cap deck at z = advTerraceZ
-      drawSolidIsoBox(
-        surface,
-        cam,
-        advX,
-        advY,
-        advDeckSide * Math.min(1, advPop),
-        underside,
-        1.2,
-        0x263147,
-        0x182132,
-        0x101622,
-      );
-      outlineSolidBox(
-        overlay,
-        cam,
-        advX,
-        advY,
-        advDeckSide * Math.min(1, advPop),
-        underside,
-        1.2,
-        hud.fableActive ? PALETTE.fable : 0x2e3b52,
-        2,
-      );
-      // Sleek 3-step hierarchical spire (narrower as it ascends, visually commanding above LEAD)
-      const lowerShades = shadesOf(PALETTE.fable, hud.fableActive || hoverAdvisor);
-      drawSolidIsoBox(
-        surface,
-        cam,
-        advX,
-        advY,
-        advMonoSide * Math.min(1, advPop),
-        baseZ,
-        lowerTall,
-        lowerShades.top,
-        lowerShades.left,
-        lowerShades.right,
-        fablePulse * 0.7,
-      );
-      const midShades = shadesOf(mixRgb(PALETTE.fable, WHITE, 0.24), hud.fableActive || hoverAdvisor);
-      drawSolidIsoBox(
-        surface,
-        cam,
-        advX,
-        advY,
-        advMonoSide * 0.76 * Math.min(1, advPop),
-        baseZ + lowerTall,
-        midTall,
-        midShades.top,
-        midShades.left,
-        midShades.right,
-        fablePulse,
-      );
-      const crownShades = shadesOf(mixRgb(PALETTE.fable, WHITE, 0.55), hud.fableActive || hoverAdvisor);
-      drawSolidIsoBox(
-        surface,
-        cam,
-        advX,
-        advY,
-        advMonoSide * 0.46 * Math.min(1, advPop),
-        baseZ + lowerTall + midTall,
-        crownTall,
-        crownShades.top,
-        crownShades.left,
-        crownShades.right,
-        fablePulse,
-      );
-      const width = advMonoSide * Math.min(1, advPop);
-      const rim = hud.fableActive ? PALETTE.fable : PALETTE.fableDim;
-      outlineSolidBox(overlay, cam, advX, advY, width, baseZ, lowerTall, rim);
-      outlineSolidBox(overlay, cam, advX, advY, width * 0.76, baseZ + lowerTall, midTall, mixRgb(rim, WHITE, 0.25));
-      outlineSolidBox(
-        overlay,
-        cam,
-        advX,
-        advY,
-        width * 0.46,
-        baseZ + lowerTall + midTall,
-        crownTall,
-        mixRgb(rim, WHITE, 0.45),
-      );
-      const ringCount = Math.max(1, Math.min(4, eff));
-      for (let i = 0; i < ringCount; i += 1) {
-        const radius = width * 0.69 + i * 1.05;
-        drawDiamondRing(cam, advX, advY, radius, baseZ + totalTall * 0.56, rim, 0.85 - i * 0.1, false, 0.5);
+      const advPop = advisorEngaged ? particleSystem.popScale("stage:advisor", timeMs, reducedMotion) : 1;
+      const halfHeight = advisorEngaged ? 3.8 * advPop : 1.9;
+      if (advisorEngaged) {
+        const dish = projectPx(cam, advX, advY, 0.65);
+        const tip = projectPx(cam, advX, advY, advFocusZ - halfHeight);
+        edge(overlay, dish, tip, PALETTE.fableDim, 2, true);
+        const eff = effortCount(hud.fableActive ? hud.mcp.fableActiveEffort : hud.mcp.fableLastEffort);
+        for (let i = 0; i < Math.min(4, eff); i += 1) {
+          drawTiltedGyroRing(overlay, cam, ...advFocus, 3 + i * 0.75, 0, 0, PALETTE.fable, 0.85 - i * 0.12);
+        }
+      } else {
+        drawDiamondRing(cam, advX, advY, 2.6, advFocusZ, PALETTE.fableDim, 0.65, true);
       }
-      if (hud.fableActive) {
-        const advPt = projectPx(cam, advX, advY, baseZ + totalTall * 0.75);
-        surface.splat(advPt.px, advPt.py, PALETTE.fable, 0.19, glowRadius, clip);
-      }
+      drawSolidOctahedron(surface, overlay, cam, ...advFocus, advRadius * advPop, halfHeight,
+        PALETTE.fable, hud.fableActive, hoverAdvisor ? 0.2 : 0);
     });
-
+    if (hud.fableActive) {
+      motionOverlayPasses.push(() => {
+        const phase = reducedMotion ? 0 : timeMs / 900;
+        drawTiltedGyroRing(overlay, cam, ...advFocus, 4.1, 0.95, phase, PALETTE.fable, 0.8);
+        surface.splat(advisorPoint.px, advisorPoint.py, PALETTE.fable, 0.19, glowRadius, clip);
+      });
+    }
   }
 
   for (const pass of passes.toSorted((a, b) => a.depth - b.depth)) pass.paint();
@@ -1957,8 +1952,8 @@ export const drawIsoHierarchyPixels = (
         timeMs,
         advX,
         advY,
-        advTerraceZ + 9.2,
-        advMonoSide * 1.2,
+        advFocusZ + 3.2,
+        5.2,
         PALETTE.fable,
       );
       particleSystem.emitDot(
@@ -1966,7 +1961,7 @@ export const drawIsoHierarchyPixels = (
         280,
         timeMs,
         [3, -1, 10.5],
-        [advX - 2.5, advY + 1.0, advTerraceZ + 2.2],
+        advFocus,
         3.2,
         1_180,
         PALETTE.fable,
@@ -1983,7 +1978,7 @@ export const drawIsoHierarchyPixels = (
           "ret-advisor",
           340,
           timeMs,
-          [advX - 2.0, advY - 1.5, advTerraceZ + 5.0],
+          advFocus,
           [2, -3, 13.0],
           3.6,
           1_040,
@@ -2040,7 +2035,7 @@ export const drawIsoHierarchyPixels = (
             overlay,
             cam,
             [3, -1, 10.5],
-            [advX - 2.5, advY + 1.0, advTerraceZ + 2.2],
+            advFocus,
             3.2,
             progress,
             hue,
@@ -2053,7 +2048,7 @@ export const drawIsoHierarchyPixels = (
             surface,
             overlay,
             cam,
-            [advX - 2.0, advY - 1.5, advTerraceZ + 5.0],
+            advFocus,
             [2, -3, 13.0],
             3.6,
             progress,
@@ -2288,21 +2283,21 @@ export const drawIsoHierarchyPixels = (
       }
     }
 
-    // 4) ADVISOR upper sanctum spire callout
+    // 4) ADVISOR crystal callout
     if (advisorHasData) {
-      const advRightPt = projectPx(cam, advX, advY, advTerraceZ + 7.5);
+      const crystalRight = advisorPoint.px + advRadius * Math.SQRT2 * cam.scale;
       const effTag = (hud.fableActive ? hud.mcp.fableActiveEffort : hud.mcp.fableLastEffort).toUpperCase();
       const ab = surface.pixelBadge(
-        advRightPt.px + advMonoSide * cam.scale * 0.65 + 6,
-        advRightPt.py - 4,
+        crystalRight + 6,
+        advisorPoint.py - 4,
         `ADVISOR (${effTag})`,
         PALETTE.fable,
         PALETTE.fable,
         1,
       );
       overlay.lineFromPx(
-        advRightPt.px + advMonoSide * cam.scale * 0.45,
-        advRightPt.py,
+        crystalRight,
+        advisorPoint.py,
         ab.left,
         (ab.top + ab.bottom) * 0.5,
         PALETTE.fableDim,
