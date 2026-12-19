@@ -656,6 +656,71 @@ test("a session with changes and no PRs keeps its file dock without PR nodules",
   assert.doesNotMatch(screen, /\bPRS\b|PR #/);
 });
 
+test("advisor follows rex through the return window and switches to LEAD without moving the camera", () => {
+  const consult = (elapsed?: number, restart = false) => stageDemo(180, 80, store => {
+    const start = store.allEvents.find(ev => ev.layer === "fable" && ev.event === "start");
+    assert.ok(start);
+    store.allEvents = [...store.allEvents.filter(ev => ev !== start), { ...start, worker_id: "rex" }];
+    if (elapsed !== undefined) {
+      store.allEvents.push({ ...start, event: "done", ts: FIXED_NOW - elapsed });
+    }
+    if (restart) store.allEvents.push({ ...start, id: "lead-consult", ts: FIXED_NOW });
+  });
+  const active = consult();
+  assert.equal(active.hud.fableTargetWorkerId, "rex");
+  assert.ok(active.hud.unifiedTraces.some(trace => trace.title === "advisor → rex (high)"));
+  const raised = active.draw(0);
+  const rex = raised.workers.find(anchor => anchor.worker.id === "rex");
+  assert.ok(rex);
+  const distance = (point: typeof raised.lead) => Math.hypot(
+    raised.advisor.cellX - point.cellX, raised.advisor.cellY - point.cellY,
+  );
+  const home = active.draw(0, undefined, 0);
+  assert.ok(distance(rex) < distance(raised.lead) && distance(rex) < distance(home.advisor));
+  active.app.click(raised.advisor.cellX, raised.advisor.cellY);
+  assert.equal(Object.fromEntries(active.store.detail?.summaryRows ?? []).Target, "worker:rex");
+
+  const returning = consult(3_199);
+  assert.equal(returning.hud.mcp.fableActiveWorkerId, null);
+  assert.equal(returning.hud.fableTargetWorkerId, "rex");
+  assert.deepEqual(returning.draw(0).advisor, raised.advisor);
+  const idle = consult(3_200);
+  assert.equal(idle.hud.fableTargetWorkerId, null);
+  assert.deepEqual(idle.draw(0).advisor, home.advisor);
+
+  const lead = consult(500, true);
+  assert.equal(lead.hud.fableTargetWorkerId, null);
+  const shoulder = lead.draw(0);
+  assert.deepEqual(shoulder.advisor, stageDemo().draw(0).advisor);
+  assert.notDeepEqual(shoulder.advisor, raised.advisor);
+  assert.deepEqual(shoulder.lead, raised.lead);
+  assert.deepEqual(shoulder.swarm, raised.swarm);
+});
+
+test("advisor packets connect the crystal to the selected worker on counsel and error return", () => {
+  const packets = (failed: boolean) => {
+    const { hud, rect } = stageDemo(130, 38, store => {
+      const start = store.allEvents.find(ev => ev.layer === "fable" && ev.event === "start");
+      assert.ok(start);
+      store.allEvents = store.allEvents.map(ev => ev === start ? { ...ev, worker_id: " rex " } : ev);
+      if (failed) store.allEvents.push({ ...start, event: "error", worker_id: " trace ", ts: FIXED_NOW });
+    });
+    const particles = new IsoParticleSystem();
+    const surface = new PixelSurface();
+    surface.reset(rect.columns, rect.rows, 0);
+    drawIsoHierarchyPixels(surface, new BrailleOverlay(), rect, hud, hud.neonCtxRatio, [], 0, 0,
+      false, { x: -1, y: -1 }, particles);
+    const packet = particles.liveDots.find(dot => dot.channel === (failed ? "ret-advisor" : "adv-direct"));
+    const worker = particles.liveDots.find(dot => dot.channel === (failed ? "wk-in-trace" : "wk-in-rex"));
+    assert.ok(packet && worker);
+    const [x, y] = worker.to;
+    assert.deepEqual(failed ? packet.to : packet.from, [x, y, failed ? 6.8 : 6.2]);
+    assert.deepEqual(failed ? packet.from : packet.to, [x + 1.4, y - 2.4, 9.8]);
+  };
+  packets(false);
+  packets(true);
+});
+
 test("advisor glides closer below lead, holds through the return pulse and stays inspectable at home", () => {
   const active = stageDemo();
   const afterCounsel = (elapsed: number) => stageDemo(180, 80, store => {

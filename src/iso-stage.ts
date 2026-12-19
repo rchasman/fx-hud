@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { setCell, type Frame, type Rect, text, truncate, widthOf } from "tui";
-import { cleanJevName, effortCount, formatDurationMs, formatTokens, formatUsd, shortModelName } from "./data.ts";
+import { cleanJevName, effortCount, formatDurationMs, formatTokens, formatUsd, inReturnWindow, shortModelName } from "./data.ts";
 import { mixRgb, type PixelClip, type PixelSurface } from "./pixel-engine.ts";
 import { areChangesRelevant, openPrsForHierarchy, prDisplayState, prLifecycleState } from "./pr-enrichment.ts";
 import { layerColor, PALETTE, type SurfaceInks } from "./theme.ts";
@@ -941,18 +941,18 @@ const drawBrailleDodecahedron = (
   overlay.dotFromPx(centerPt.px + 0.5, centerPt.py, bright, 5);
 };
 
-const swarmFanSlots = (
-  count: number,
-): ReadonlyArray<{ readonly wx: number; readonly wy: number; readonly side: number }> => {
+const swarmFanSlots = (hud: ComputedHud) => {
+  const workers = hud.workers.slice(0, 9);
+  const count = workers.length;
   const backCount = count > 4 ? Math.ceil(count / 2) : count;
   const pitch = 24 / Math.max(1, count - 1);
   const side = Math.min(3.6, pitch * 0.68);
-  return Array.from({ length: count }, (_, i) => {
+  return workers.map((worker, i) => {
     const front = i >= backCount;
     const index = front ? 2 * (i - backCount) + 1 : i * (count > 4 ? 2 : 1);
     const u = count === 1 ? -11 : -22 + index * pitch;
     const v = (front ? 28 : 19) + 2 * Math.sin((Math.PI * (u + 22)) / 24);
-    return { wx: (u + v) / 2, wy: (v - u) / 2, side };
+    return { worker, wx: (u + v) / 2, wy: (v - u) / 2, side };
   });
 };
 
@@ -1025,9 +1025,25 @@ const nearestAnchor = <T extends { readonly cellX: number; readonly cellY: numbe
     .toSorted((a, b) => distance(a) - distance(b))[0];
 };
 
-const advisorReturning = (hud: ComputedHud) => hud.mcp.fableDoneAt > 0 && hud.now - hud.mcp.fableDoneAt < 3_200;
+export const ADVISOR_HOME = { wx: 16, wy: -9.5, wz: 2.1 };
 
-export const advisorApproachTarget = (hud: ComputedHud) => hud.fableActive || advisorReturning(hud) ? 1 : 0;
+export const advisorLift = (approach: number) => Math.sin(approach * Math.PI) * 2.2;
+
+const resolveAdvisorTarget = (hud: ComputedHud, workerSlots: ReturnType<typeof swarmFanSlots>) => {
+  if (!hud.fableActive && !inReturnWindow(hud.mcp.fableDoneAt, hud.now)) {
+    return { ...ADVISOR_HOME, engaged: false, targetWorkerSlot: null };
+  }
+  const slot = workerSlots.find(({ worker }) => worker.id === hud.fableTargetWorkerId);
+  if (slot) {
+    return { wx: slot.wx + 1.4, wy: slot.wy - 2.4, wz: 9.8, engaged: true, targetWorkerSlot: slot };
+  }
+  return { wx: 8.8, wy: -4.8, wz: 8.6, engaged: true, targetWorkerSlot: null };
+};
+
+export const resolveStageLayout = (hud: ComputedHud) => {
+  const slots = swarmFanSlots(hud);
+  return { slots, target: resolveAdvisorTarget(hud, slots) };
+};
 
 export const drawIsoHierarchyPixels = (
   surface: PixelSurface,
@@ -1043,6 +1059,8 @@ export const drawIsoHierarchyPixels = (
   particleSystem: IsoParticleSystem,
   fullBleed = false,
   advisorApproach?: number,
+  advisorTargetPos?: readonly [number, number, number],
+  { slots, target } = resolveStageLayout(hud),
 ): IsoStageAnchors => {
   if (!fullBleed) {
     surface.chamferPanel(rect, PALETTE.panel, { groundColor: PALETTE.ground });
@@ -1065,8 +1083,6 @@ export const drawIsoHierarchyPixels = (
       : [{ id: "single", name: hud.neonTool ?? "tool", target: hud.neonToolTarget ?? "", ts: hud.now }];
   const toolSatCount = hud.neonPhase === "tool" ? activeList.length : 0;
   const tools = toolOrbSlots(toolSatCount);
-  const workers = hud.workers.slice(0, 9);
-  const slots = swarmFanSlots(workers.length);
   const swarmBounds = (axis: "wx" | "wy") => {
     const min = Math.min(...slots.map(slot => slot[axis] - slot.side * 0.5));
     const max = Math.max(...slots.map(slot => slot[axis] + slot.side * 0.5));
@@ -1075,7 +1091,7 @@ export const drawIsoHierarchyPixels = (
   const swarmX = slots.length ? swarmBounds("wx") : { center: 5, span: 0 };
   const swarmY = slots.length ? swarmBounds("wy") : { center: 16, span: 0 };
   const swarmSide = 2 * Math.max(swarmX.span, swarmY.span);
-  const footerRows = 2 + Number(workers.length > 0) + Number(workers.length > 3 && rect.rows >= 14);
+  const footerRows = 2 + Number(slots.length > 0) + Number(slots.length > 3 && rect.rows >= 14);
   const topPadRows = fineGrid ? 10 : 2 + Number(rect.rows >= 14) + Number(rect.rows >= 16);
   const botPadRows = fineGrid ? 6 + 6 * Number(hud.prs.length > 0) : footerRows;
   const clip: PixelClip = {
@@ -1088,17 +1104,14 @@ export const drawIsoHierarchyPixels = (
   const H = Math.max(2, clip.bottom - clip.top);
   overlay.reset({ x: clip.left, y: clip.top / 2, columns: W, rows: H / 2 });
   const leadTotalTall = 4.2 + Math.max(0.08, ctxVal) * 10.5;
-  const approach = Math.max(0, Math.min(1, advisorApproach ?? advisorApproachTarget(hud)));
-  const advHomeX = 16;
-  const advHomeY = -9.5;
-  const advHomeZ = 2.1;
-  const advCounselX = 8.8;
-  const advCounselY = -4.8;
-  const advCounselZ = 8.6;
-  const advX = advHomeX + (advCounselX - advHomeX) * approach;
-  const advY = advHomeY + (advCounselY - advHomeY) * approach;
-  const advZ = advHomeZ + (advCounselZ - advHomeZ) * approach + Math.sin(approach * Math.PI) * 2.2;
-  const advFocus: readonly [number, number, number] = [advX, advY, advZ];
+  const approach = Math.max(0, Math.min(1, advisorApproach ?? Number(target.engaged)));
+  const { wx: advHomeX, wy: advHomeY, wz: advHomeZ } = ADVISOR_HOME;
+  const advFocus: readonly [number, number, number] = advisorTargetPos ?? [
+    advHomeX + (target.wx - advHomeX) * approach,
+    advHomeY + (target.wy - advHomeY) * approach,
+    advHomeZ + (target.wz - advHomeZ) * approach + advisorLift(approach),
+  ];
+  const [advX, advY, advZ] = advFocus;
   const advCrown: readonly [number, number, number] = [advX, advY, advZ + 3.2];
   const advRadius = 1.45 + 1.1 * approach;
   const jevX = 12.5;
@@ -1332,13 +1345,19 @@ export const drawIsoHierarchyPixels = (
     }
   }
 
+  const { targetWorkerSlot } = target;
+  const counselFrom: readonly [number, number, number] = targetWorkerSlot
+    ? [targetWorkerSlot.wx, targetWorkerSlot.wy, 6.2] : [3, -1, 10.5];
+  const returnTo: readonly [number, number, number] = targetWorkerSlot
+    ? [targetWorkerSlot.wx, targetWorkerSlot.wy, 6.8] : [2, -3, 13.0];
+  const packetAnchor = targetWorkerSlot ? advFocus : advCrown;
   const retColor = hud.returnBusActive ? PALETTE.ok : 0x1c3035;
   if (advisorHasData) {
     const routeHue = advisorSelected ? PALETTE.jev : 0x2a3950;
     const directAdvHue = hud.fableActive ? PALETTE.fable : routeHue;
     drawGlowingArc(
       cam,
-      [3, -1, 10.5],
+      counselFrom,
       advFocus,
       3.2,
       directAdvHue,
@@ -1347,7 +1366,7 @@ export const drawIsoHierarchyPixels = (
     drawGlowingArc(
       cam,
       advFocus,
-      [2, -3, 13.0],
+      returnTo,
       3.6,
       retColor,
       hud.returnBusActive,
@@ -1622,7 +1641,6 @@ export const drawIsoHierarchyPixels = (
 
   // 5. TIER 3 LEFT: SWARM Fleet of Individual Fanned Sculptural 3D Agents (participating only)
   const workerAnchors: Array<WorkerAnchor> = [];
-  const workerWorldSlots: Array<{ readonly worker: WorkerState; readonly wx: number; readonly wy: number }> = [];
   let hoveredWorkerInfo: {
     readonly worker: WorkerState;
     readonly cellX: number;
@@ -1639,19 +1657,15 @@ export const drawIsoHierarchyPixels = (
       } });
     }
     let maxMetric = 0.25;
-    for (const wk of workers) {
+    for (const { worker: wk } of slots) {
       const m = wk.costUsd > 0 ? wk.costUsd : Math.max(0.2, (hud.now - wk.startedAt) / 15_000);
       if (m > maxMetric) {
         maxMetric = m;
       }
     }
 
-    for (let idx = 0; idx < workers.length; idx += 1) {
-      const wk = workers[idx];
-      const slot = slots[idx];
-      if (!wk || !slot) {
-        continue;
-      }
+    for (const [idx, slot] of slots.entries()) {
+      const wk = slot.worker;
       const wkPop = particleSystem.popScale(`wk:${wk.swarmId}:${wk.id}`, timeMs, reducedMotion);
       const isLive = wk.status === "thinking" || wk.status === "tool";
       const isSubagent = wk.source === "subagent";
@@ -1785,7 +1799,6 @@ export const drawIsoHierarchyPixels = (
         labelY: labelPt.cellY,
         halfCols,
       });
-      workerWorldSlots.push({ worker: wk, wx: slot.wx, wy: slot.wy });
     }
   }
 
@@ -1924,11 +1937,7 @@ export const drawIsoHierarchyPixels = (
       );
     }
 
-    for (let i = 0; i < workerWorldSlots.length; i += 1) {
-      const entry = workerWorldSlots[i];
-      if (!entry) {
-        continue;
-      }
+    for (const [i, entry] of slots.entries()) {
       const isLive = entry.worker.status === "thinking" || entry.worker.status === "tool";
       if (!isLive) {
         continue;
@@ -1971,8 +1980,8 @@ export const drawIsoHierarchyPixels = (
         "adv-direct",
         280,
         timeMs,
-        [3, -1, 10.5],
-        advCrown,
+        counselFrom,
+        packetAnchor,
         3.2,
         1_180,
         PALETTE.fable,
@@ -1981,16 +1990,16 @@ export const drawIsoHierarchyPixels = (
     }
 
     if (hud.returnBusActive) {
-      if (hud.now - hud.mcp.astraDoneAt < 3_200) {
+      if (inReturnWindow(hud.mcp.astraDoneAt, hud.now)) {
         particleSystem.emitDot("ret-swarm", 340, timeMs, [0, 22, 2.4], [-4, 1, 8.2], 5.2, 1_060, PALETTE.ok, 1.0);
       }
-      if (advisorReturning(hud)) {
+      if (inReturnWindow(hud.mcp.fableDoneAt, hud.now)) {
         particleSystem.emitDot(
           "ret-advisor",
           340,
           timeMs,
-          advCrown,
-          [2, -3, 13.0],
+          packetAnchor,
+          returnTo,
           3.6,
           1_040,
           PALETTE.ok,
@@ -2018,8 +2027,8 @@ export const drawIsoHierarchyPixels = (
           surface,
           overlay,
           cam,
-          dot.channel === "ret-advisor" ? advCrown : dot.from,
-          dot.channel === "adv-direct" ? advCrown : dot.to,
+          dot.channel === "ret-advisor" ? packetAnchor : dot.from,
+          dot.channel === "adv-direct" ? packetAnchor : dot.to,
           dot.arcHeight,
           progress,
           dot.hue,
@@ -2048,8 +2057,8 @@ export const drawIsoHierarchyPixels = (
             surface,
             overlay,
             cam,
-            [3, -1, 10.5],
-            advCrown,
+            counselFrom,
+            packetAnchor,
             3.2,
             progress,
             hue,
@@ -2062,8 +2071,8 @@ export const drawIsoHierarchyPixels = (
             surface,
             overlay,
             cam,
-            advCrown,
-            [2, -3, 13.0],
+            packetAnchor,
+            returnTo,
             3.6,
             progress,
             hue,

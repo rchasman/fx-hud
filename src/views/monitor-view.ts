@@ -30,12 +30,14 @@ import {
   toolGlyph,
 } from "../data.ts";
 import {
-  advisorApproachTarget,
+  ADVISOR_HOME,
+  advisorLift,
   artifactTraces,
   BrailleOverlay,
   drawIsoHierarchyPixels,
   IsoParticleSystem,
   renderIsoHierarchyOverlay,
+  resolveStageLayout,
 } from "../iso-stage.ts";
 import { openPrsForHierarchy, prDisplayState } from "../pr-enrichment.ts";
 import { mixRgb, PixelSurface } from "../pixel-engine.ts";
@@ -68,16 +70,24 @@ export interface MonitorMotion {
   readonly isoParticles: IsoParticleSystem;
   readonly ctxRatio: Spring;
   readonly advisorApproach: Spring;
+  readonly advisorX: Spring;
+  readonly advisorY: Spring;
+  readonly advisorZ: Spring;
   readonly totalCost: Transition;
   readonly jevBars: ReadonlyArray<Spring>;
 }
+
+const advisorSpring = (value: number) => createSpring(value, { stiffness: 115, damping: 22 });
 
 export const createMonitorMotion = (): MonitorMotion => ({
   stageTime: 0,
   surface: new PixelSurface(),
   overlay: new BrailleOverlay(),
   isoParticles: new IsoParticleSystem(),
-  advisorApproach: createSpring(0, { stiffness: 115, damping: 22 }),
+  advisorApproach: advisorSpring(0),
+  advisorX: advisorSpring(ADVISOR_HOME.wx),
+  advisorY: advisorSpring(ADVISOR_HOME.wy),
+  advisorZ: advisorSpring(ADVISOR_HOME.wz),
   ctxRatio: createSpring(0, { stiffness: 210, damping: 30 }),
   totalCost: createTransition(0, { duration: 420 }),
   jevBars: [
@@ -268,6 +278,7 @@ const buildAdvisorDetail = (hud: ComputedHud): DetailPayload => ({
   layer: "fable",
   summaryRows: [
     ["State", hud.fableActive ? `thinking (${hud.fableElapsedSec}s)` : "standby"],
+    ["Target", hud.fableTargetWorkerId ? `worker:${hud.fableTargetWorkerId}` : "LEAD"],
     ["Effort", hud.fableActive ? hud.mcp.fableActiveEffort : hud.mcp.fableLastEffort],
     ["Flow", `in ${formatTokens(hud.mcp.fableInTokens)} → out ${formatTokens(hud.mcp.fableOutTokens)}`],
     ["Last Wall", formatDurationMs(hud.mcp.fableLastMs)],
@@ -1446,10 +1457,17 @@ export const renderMonitorView = (
   }
 
   const spin = reducedMotion ? "●" : SPINNER[Math.floor(motion.stageTime / 90) % SPINNER.length] ?? "⠋";
-  const ctxVal = store.frozen ? motion.ctxRatio.value : stepSpring(motion.ctxRatio, hud.neonCtxRatio, frame, reducedMotion);
-  const advisorApproach = store.frozen
-    ? motion.advisorApproach.value
-    : stepSpring(motion.advisorApproach, advisorApproachTarget(hud), frame, reducedMotion);
+  const stageLayout = resolveStageLayout(hud);
+  const { target } = stageLayout;
+  const advance = (spring: Spring, value: number) =>
+    store.frozen ? spring.value : stepSpring(spring, value, frame, reducedMotion);
+  const ctxVal = advance(motion.ctxRatio, hud.neonCtxRatio);
+  const advisorApproach = advance(motion.advisorApproach, Number(target.engaged));
+  const advisorPos: readonly [number, number, number] = [
+    advance(motion.advisorX, target.wx),
+    advance(motion.advisorY, target.wy),
+    advance(motion.advisorZ, target.wz) + advisorLift(advisorApproach),
+  ];
   const jevVals = [0, 1, 2, 3].map((i) =>
     stepSpring(motion.jevBars[i]!, hud.mcp.jevLastBars[i]?.prob ?? 0, frame, reducedMotion),
   );
@@ -1476,6 +1494,7 @@ export const renderMonitorView = (
       anchors = drawIsoHierarchyPixels(
         surface, motion.overlay, stageRect, hud, ctxVal, jevVals, motion.stageTime,
         store.isoYawDeg, reducedMotion, frame.pointer, motion.isoParticles, showcase, advisorApproach,
+        advisorPos, stageLayout,
       );
       surface.flush(frame, stageRect);
       motion.overlay.flush(frame, surface);
