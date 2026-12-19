@@ -1,8 +1,8 @@
 # fx-hud
 
-Watch coding agents, pull requests, file changes, and costs in a live isometric terminal display.
+A native isometric 3D terminal HUD for AI coding agents, pull requests, file changes, and token costs. Built in TypeScript with the [Vercel Labs `tui` SDK](https://github.com/vercel-labs/tui) and compiled to a standalone native binary with [Vercel Labs `scriptc`](https://github.com/vercel-labs/scriptc).
 
-![fx-hud Wide 3D Isometric Stage](assets/hero-wide.png)
+![fx-hud live 3D isometric terminal HUD built with Vercel Labs tui SDK](assets/hero-demo.gif)
 
 ## Screenshots
 
@@ -11,6 +11,14 @@ Watch coding agents, pull requests, file changes, and costs in a live isometric 
 | ![Stage above the trace waterfall](assets/sidebar-traces.png) | ![Rotated stage beside live traces](assets/wide-live-panel.png) |
 | **Sessions (`2`)** | **Auto-orbit (`o`)** |
 | ![Session activity and costs](assets/sessions-view.png) | ![One full turn around the agents](assets/orbit-demo.gif) |
+
+## Built With
+
+- **[Vercel Labs `tui` SDK](https://github.com/vercel-labs/tui)**: TypeScript terminal UI framework powering the 30 fps truecolor framebuffer, keyboard and mouse events, and responsive layouts.
+- **[Vercel Labs `scriptc`](https://github.com/vercel-labs/scriptc)**: Native TypeScript compiler that builds `fx-hud` into a standalone executable with fast cold start and no runtime Node dependency.
+- **[fx](https://fx.sh/)**: Multi-agent coding CLI whose local session logs (`~/.fx/sessions/v2/`) drive live LEAD, subagent, tool, and cost telemetry.
+- **GitHub CLI (`gh`)**: Enriches pull requests with live `OPEN`, `CLOSED`, and `MERGED` state, branch info, and CI checks.
+- **Rex**: Optional terminal multiplexer integration for split or floating HUD docks and automatic tab following.
 
 ## Features
 
@@ -84,6 +92,6 @@ fx-hud [options]
 
 Download the macOS arm64 or Linux x64 binary from [Releases](https://github.com/rchasman/fx-hud/releases). Rename it to `fx-hud` and run `chmod +x fx-hud` before use.
 
-Run `npm test` to check the HUD and `npm run build` to compile it. To refresh all five images, install VHS 2, ttyd, FFmpeg, and Chrome or Chromium. Use Menlo on macOS or DejaVu Sans Mono on Linux. Run `npm run screenshots` to build if needed and capture the demo into `assets/`.
+Run `npm test` to check the HUD and `npm run build` to compile it. To refresh all README screenshots and GIFs, install VHS 2, ttyd, FFmpeg, and Chrome or Chromium. Use Menlo on macOS or DejaVu Sans Mono on Linux. Run `npm run screenshots` to build if needed and capture the demo into `assets/`.
 
 Push a `v*` tag or run **Release** with an existing version tag. The workflow builds both binaries, captures the demo, updates changed README images on `main`, and attaches the binaries and images to the GitHub release. A rerun replaces the attachments.
