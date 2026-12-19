@@ -611,7 +611,7 @@ const drawFlockBird = (
   progress: number,
   timeMs: number,
 ): void => {
-  for (let tail = 6; tail >= 0; tail -= 1) {
+  for (let tail = 5; tail >= 0; tail -= 1) {
     const t = progress - tail * 0.016;
     if (t < 0 || t > 1) {
       continue;
@@ -623,13 +623,14 @@ const drawFlockBird = (
     }
     const fadeIn = Math.min(1, t / 0.14);
     if (tail === 0) {
-      const wingY = pt.py - 0.4 + 0.75 * Math.sin(timeMs / 95 + bird.wavePhase);
-      const wingHue = mixRgb(PALETTE.ground, bird.hue, 0.85 * fadeIn);
-      overlay.dotFromPx(pt.px - 0.9, wingY, wingHue, 5);
-      overlay.dotFromPx(pt.px + 0.9, wingY, wingHue, 5);
-      drawParticleHead(surface, cam, pt.px, pt.py, bird.hue, fadeIn);
+      const wingSpan = 2.4;
+      const wingFlap = Math.sin(timeMs / 85 + bird.wavePhase) * 1.8;
+      const wingHue = mixRgb(bird.hue, WHITE, 0.35);
+      overlay.lineFromPx(pt.px, pt.py, pt.px - wingSpan, pt.py + wingFlap, wingHue, 5);
+      overlay.lineFromPx(pt.px, pt.py, pt.px + wingSpan, pt.py + wingFlap, wingHue, 5);
+      drawParticleHead(surface, cam, pt.px, pt.py, mixRgb(bird.hue, WHITE, 0.55), fadeIn);
     } else {
-      const share = (1 - tail / 7) ** 1.4 * fadeIn;
+      const share = (1 - tail / 6) ** 1.4 * fadeIn;
       overlay.dotFromPx(pt.px, pt.py, mixRgb(PALETTE.ground, bird.hue, share), 4);
     }
   }
@@ -677,7 +678,15 @@ const prDockLabel = (prs: readonly PrItem[]): string => {
   return `PRS ${outputs} · ${refs} REF`;
 };
 
-const prHeight = (pr: PrItem) => pr.kind === "output" ? 2.4 : 1.7;
+const prHeight = (pr: PrItem) => {
+  const output = pr.kind === "output";
+  switch (prLifecycleState(pr)) {
+    case "OPEN": return output ? 2.8 : 2;
+    case "MERGED": return output ? 1.4 : 1.1;
+    case "CLOSED": return output ? 1.7 : 1.3;
+    case "UNKNOWN": return output ? 2.4 : 1.7;
+  }
+};
 
 export const prHue = (pr: PrItem): number => {
   const state = prLifecycleState(pr);
@@ -976,6 +985,14 @@ export const drawIsoHierarchyPixels = (
   const tools = toolOrbSlots(toolSatCount);
   const workers = hud.workers.slice(0, 9);
   const slots = swarmFanSlots(workers.length);
+  const swarmBounds = (axis: "wx" | "wy") => {
+    const min = Math.min(...slots.map(slot => slot[axis] - slot.side * 0.5));
+    const max = Math.max(...slots.map(slot => slot[axis] + slot.side * 0.5));
+    return { center: (min + max) / 2, span: max - min };
+  };
+  const swarmX = slots.length ? swarmBounds("wx") : { center: 5, span: 0 };
+  const swarmY = slots.length ? swarmBounds("wy") : { center: 16, span: 0 };
+  const swarmSide = 2 * Math.max(swarmX.span, swarmY.span);
   const footerRows = 2 + Number(workers.length > 0) + Number(workers.length > 3 && rect.rows >= 14);
   const topPadRows = fineGrid ? 10 : 2 + Number(rect.rows >= 14) + Number(rect.rows >= 16);
   const botPadRows = fineGrid ? 6 + 6 * Number(hud.prs.length > 0) : footerRows;
@@ -989,8 +1006,8 @@ export const drawIsoHierarchyPixels = (
   const H = Math.max(2, clip.bottom - clip.top);
   overlay.reset({ x: clip.left, y: clip.top / 2, columns: W, rows: H / 2 });
   const leadTotalTall = 4.2 + Math.max(0.08, ctxVal) * 10.5;
-  const advX = 17.5;
-  const advY = -5.5;
+  const advX = 16;
+  const advY = -9.5;
   const advTerraceZ = 9.8;
   const jevX = 12.5;
   const jevY = 6.5;
@@ -1002,12 +1019,12 @@ export const drawIsoHierarchyPixels = (
   const files = changesRelevant ? hud.modifiedFiles.slice(0, 12) : [];
   const openPrs = openPrsForHierarchy(changePrs).filter(pr => prs.some(slot => slot.key === pr.key));
   const hierarchicalChanges = openPrs.length > 0 && files.length > 0;
-  const prDeckZ = hierarchicalChanges ? 3.2 : 0;
+  const prDeckZ = hierarchicalChanges ? 3.4 : 0;
   const prTop = prDeckZ + 0.7;
   const dockX = prs.length ? 24.5 : 21.5;
-  const dockY = prs.length ? 13 : 4.5;
-  const prDockX = 22.5;
-  const prDockY = 1;
+  const dockY = prs.length ? 15.5 : 4.5;
+  const prDockX = 25.5;
+  const prDockY = 5.5;
   const prSide = prs.length > 2 ? 17 : 11;
   const dockSide = files.length > 4 ? 24 : 18;
   const stages: StageExtent[] = [
@@ -1052,7 +1069,7 @@ export const drawIsoHierarchyPixels = (
 
   const leadCell = toScreenCell(projectPx(cam, 0, 0, 6.5 + leadTotalTall * 0.6));
   const routeCell = toScreenCell(projectPx(cam, jevX, jevY, jevZ + 1.2));
-  const swarmCell = toScreenCell(projectPx(cam, 5, 16, 4.0));
+  const swarmCell = toScreenCell(projectPx(cam, swarmX.center, swarmY.center, 4));
   const advisorCell = toScreenCell(projectPx(cam, advX, advY, advTerraceZ + 5.5));
 
   const columns = Math.min(4, files.length);
@@ -1071,6 +1088,16 @@ export const drawIsoHierarchyPixels = (
     const { bot } = boxCorners(cam, wx, wy, side, baseZ, 0.7);
     return { px: projectPx(cam, wx, wy, baseZ).px, py: Math.max(...bot.map(p => p.py)) + 2 };
   };
+  const deckBounds = (wx: number, wy: number, side: number, baseZ: number) => {
+    const { top, bot } = boxCorners(cam, wx, wy, side, baseZ, 0.7);
+    const left = Math.floor(Math.min(...top.map(p => p.px)));
+    const right = Math.ceil(Math.max(...top.map(p => p.px)));
+    const first = Math.floor(Math.min(...top.map(p => p.py)) / 2);
+    const last = Math.floor(Math.max(...bot.map(p => p.py)) / 2);
+    return (x: number, y: number) => x >= left && x < right && y >= first && y <= last;
+  };
+  const overFiles = files.length ? deckBounds(dockX, dockY, dockSide, 0) : undefined;
+  const overPrs = prs.length ? deckBounds(prDockX, prDockY, prSide, prDeckZ) : undefined;
   const prFoot = prs.length ? dockFoot(prDockX, prDockY, prSide, prDeckZ) : undefined;
   const prColumns = Math.min(prs.length, 3);
   const prSlots = prs.reduce<readonly NoduleSlot<PrNoduleAnchor>[]>((placed, pr, i) => {
@@ -1107,24 +1134,21 @@ export const drawIsoHierarchyPixels = (
   }
 
   // Low-intensity floor pools cast beneath active stages (LEAD shifts warm under high context pressure)
-  const poolR = Math.min(18, 6 * scale);
+  const floorPool = (wx: number, wy: number, hue: number, strength: number, radius = 8) => {
+    const p = projectPx(cam, wx, wy, 0);
+    surface.splat(p.px, p.py, hue, strength, Math.min(24, radius * scale), clip);
+  };
   const pressureShare = Math.max(0, Math.min(1, (ctxVal - 0.7) / 0.25));
   const leadPoolHue =
     pressureShare > 0
       ? mixRgb(PALETTE.neon, ctxVal >= 0.88 ? PALETTE.err : PALETTE.astra, pressureShare * 0.8)
       : PALETTE.neon;
-  if (leadActive) {
-    const p = projectPx(cam, 0, 0, 0);
-    surface.splat(p.px, p.py, leadPoolHue, 0.06, poolR, clip);
-  }
-  if (hud.astraActive) {
-    const p = projectPx(cam, 5, 16, 0);
-    surface.splat(p.px, p.py, PALETTE.astra, 0.05, poolR, clip);
-  }
-  if (hud.fableActive) {
-    const p = projectPx(cam, advX, advY, 0);
-    surface.splat(p.px, p.py, PALETTE.fable, 0.05, poolR, clip);
-  }
+  if (leadActive) floorPool(0, 0, leadPoolHue, 0.095);
+  if (hud.jevActive) floorPool(jevX, jevY, PALETTE.jev, 0.08);
+  if (hud.astraActive) floorPool(swarmX.center, swarmY.center, PALETTE.astra, 0.085, Math.max(8, swarmSide * 0.6));
+  if (hud.fableActive) floorPool(advX, advY, PALETTE.fable, 0.085);
+  if (openPrs.length) floorPool(prDockX, prDockY, PALETTE.ok, 0.08, prSide * 0.7);
+  if (files.length) floorPool(dockX, dockY, PALETTE.ok, 0.075, dockSide * 0.7);
 
   const advTotalTok = hud.mcp.fableInTokens + hud.mcp.fableOutTokens;
   const advMonoSide = advisorHasData
@@ -1145,12 +1169,12 @@ export const drawIsoHierarchyPixels = (
     overlay.dotFromPx(px, py, dot, 5);
     return { px, py };
   };
+  const fileDeckDepth = Math.min(...fileSlots.map(slot => depthOf(cam, slot.wx, slot.wy)));
   if (fileSlots.length) {
     if (!hierarchicalChanges) drawGlowingArc(cam, [2, 2, 6], [dockX, dockY, 0.7], 1.5, 0x358875, false);
-    if (swarmHasData) drawGlowingArc(cam, [5, 16, 1], [dockX, dockY, 0.7], 1, 0x358875, false);
+    if (swarmHasData) drawGlowingArc(cam, [swarmX.center, swarmY.center, 1], [dockX, dockY, 0.7], 1, 0x358875, false);
     // Paint the supporting deck before the farthest crystal, even at oblique angles.
-    const deckDepth = Math.min(...fileSlots.map(slot => depthOf(cam, slot.wx, slot.wy)));
-    passes.push({ depth: deckDepth, paint: () => {
+    passes.push({ depth: fileDeckDepth, paint: () => {
       drawSolidShadow(surface, cam, dockX, dockY, dockSide, 0, 0.7);
       drawSolidIsoBox(surface, cam, dockX, dockY, dockSide, 0, 0.7, 0x102e2e, 0x0c2025, 0x08151b);
       outlineSolidBox(overlay, cam, dockX, dockY, dockSide, 0, 0.7, 0x32ac89);
@@ -1172,13 +1196,6 @@ export const drawIsoHierarchyPixels = (
       drawGlowingArc(cam, routeHasData ? [jevX, jevY, jevZ] : [2, 2, 3], [prDockX, prDockY, prTop],
         1, hierarchicalChanges ? PALETTE.ok : 0x395674, hierarchicalChanges);
     }
-    if (hierarchicalChanges) {
-      for (const { wx, wy, anchor } of prSlots) {
-        if (openPrs.some(pr => pr.key === anchor.pr.key)) {
-          drawGlowingArc(cam, [wx, wy, prTop], [dockX, dockY, 0.7], 2, PALETTE.ok, true);
-        }
-      }
-    }
     const deckDepth = Math.min(...prSlots.map(slot => depthOf(cam, slot.wx, slot.wy)));
     passes.push({ depth: deckDepth, paint: () => {
       drawSolidShadow(surface, cam, prDockX, prDockY, prSide, 0, 0.7);
@@ -1189,6 +1206,25 @@ export const drawIsoHierarchyPixels = (
       drawSolidIsoBox(surface, cam, prDockX, prDockY, prSide, prDeckZ, 0.7, 0x192238, 0x101827, 0x090e18);
       outlineSolidBox(overlay, cam, prDockX, prDockY, prSide, prDeckZ, 0.7, hierarchicalChanges ? PALETTE.ok : 0x7395c6);
     } });
+    if (hierarchicalChanges) {
+      const openSlots = prSlots.filter(slot => openPrs.some(pr => pr.key === slot.anchor.pr.key));
+      const openPrSlot = openSlots[0];
+      if (openPrSlot && !reducedMotion && hud.anyActive) {
+        particleSystem.emitDot("changes-to-pr", 620, timeMs, [dockX, dockY, 1.4],
+          [openPrSlot.wx, openPrSlot.wy, prTop + 1.2], 2.4, 920, PALETTE.ok, 0.9);
+      }
+      // Paint the bridge above both decks, before the near caps.
+      passes.push({ depth: Math.max(deckDepth, fileDeckDepth), paint: () => {
+        for (const { wx, wy } of openSlots) {
+          drawGlowingArc(cam, [wx, wy, prTop + 1.2], [dockX, dockY, 0.7], 2, PALETTE.ok, true);
+        }
+        for (const offset of [-1, 0, 1]) {
+          const from = projectPx(cam, prDockX + offset, prDockY + prSide / 4, prTop);
+          const to = projectPx(cam, dockX + offset, dockY - dockSide / 4, 0.7);
+          edge(overlay, from, to, offset === 0 ? 0x1e6b54 : PALETTE.ok, 2);
+        }
+      } });
+    }
     for (const { wx, wy, anchor } of prSlots) {
       queue(wx, wy, () => {
         const { pr } = anchor;
@@ -1196,12 +1232,19 @@ export const drawIsoHierarchyPixels = (
         const hue = prHue(pr);
         const shades = shadesOf(hue, true);
         const tall = prHeight(pr);
-        drawSolidIsoBox(surface, cam, wx, wy, 2.1, prTop, tall, shades.top, shades.left, shades.right, hot ? 0.55 : 0);
-        outlineSolidBox(overlay, cam, wx, wy, 2.1, prTop, tall, hot ? WHITE : hue);
-        const dashed = pr.kind === "reference" || !pr.metadata;
-        drawDiamondRing(cam, wx, wy, 1.5, prTop + tall + 1, hue, dashed ? 0.72 : 1, dashed);
+        const reference = pr.kind === "reference";
+        const side = reference ? 1.7 : 2.2;
+        drawSolidIsoBox(surface, cam, wx, wy, side, prTop, tall, shades.top, shades.left, shades.right, hot ? 0.55 : 0);
+        outlineSolidBox(overlay, cam, wx, wy, side, prTop, tall, hot ? WHITE : hue);
+        const dashed = reference || !pr.metadata;
+        drawDiamondRing(cam, wx, wy, side * 0.75, prTop + tall + 1, hue, dashed ? 0.72 : 1, dashed);
         if (hot) drawDiamondRing(cam, wx, wy, 2, prTop + 0.05, WHITE, 1, false, 0.5);
-        markCap(projectPx(cam, wx, wy, prTop + tall), anchor, hue, hot ? WHITE : shades.top);
+        const { px, py } = markCap(projectPx(cam, wx, wy, prTop + tall), anchor, hue, hot ? WHITE : shades.top);
+        if (prLifecycleState(pr) === "CLOSED") {
+          const arm = Math.max(0.75, Math.min(1.5, scale * side * 0.4));
+          overlay.lineFromPx(px - arm, py - arm, px + arm, py + arm, PALETTE.err, 5);
+          overlay.lineFromPx(px - arm, py + arm, px + arm, py - arm, PALETTE.err, 5);
+        }
       });
     }
   }
@@ -1496,6 +1539,14 @@ export const drawIsoHierarchyPixels = (
   } | null = null;
 
   if (swarmHasData) {
+    if (slots.length) {
+      const depth = Math.min(...slots.map(slot => depthOf(cam, slot.wx, slot.wy)));
+      passes.push({ depth, paint: () => {
+        drawSolidIsoBox(surface, cam, swarmX.center, swarmY.center, swarmSide, 0, 0.45, 0x18130d, 0x100c08, 0x090705);
+        outlineSolidBox(overlay, cam, swarmX.center, swarmY.center, swarmSide, 0, 0.45,
+          hud.astraActive ? 0x9c6724 : 0x6b471a);
+      } });
+    }
     let maxMetric = 0.25;
     for (const wk of workers) {
       const m = wk.costUsd > 0 ? wk.costUsd : Math.max(0.2, (hud.now - wk.startedAt) / 15_000);
@@ -1538,7 +1589,7 @@ export const drawIsoHierarchyPixels = (
       drawGlowingArc(cam, arcOrigin, [slot.wx, slot.wy, stackBaseZ + 0.9], 2.8 + (idx % 2) * 0.6, arcHue, isLive);
 
       const cellPt = toScreenCell(projectPx(cam, slot.wx, slot.wy, stackBaseZ + totalTall * 0.6));
-      const labelPt = toScreenCell(projectPx(cam, slot.wx + slot.side * 0.55, slot.wy + slot.side * 0.55, 0));
+      const labelPt = toScreenCell(dockFoot(slot.wx, slot.wy, slot.side * 1.5));
       const halfCols = Math.max(2, Math.round(slot.side * cam.scale * 0.6));
       const isHovered =
         !hoveredNodule &&
@@ -1570,7 +1621,7 @@ export const drawIsoHierarchyPixels = (
             slot.wx,
             slot.wy,
             slot.side * 0.8 * Math.min(1, wkPop),
-            0.35,
+            0.5,
             isLive ? PALETTE.astra : 0x3b4e68,
             isLive ? 0.85 : 0.5,
             false,
@@ -1640,7 +1691,7 @@ export const drawIsoHierarchyPixels = (
         cellX: cellPt.cellX,
         cellY: cellPt.cellY,
         labelX: labelPt.cellX,
-        labelY: labelPt.cellY + 1,
+        labelY: labelPt.cellY,
         halfCols,
       });
       workerWorldSlots.push({ worker: wk, wx: slot.wx, wy: slot.wy });
@@ -1661,30 +1712,11 @@ export const drawIsoHierarchyPixels = (
       const fablePulse =
         (hud.fableActive && !reducedMotion ? 0.18 + 0.14 * Math.sin(timeMs / 240) : 0) + (hoverAdvisor ? 0.3 : 0);
 
-      // Tall dark obsidian sanctum column lifting ADVISOR cleanly ABOVE LEAD
-      drawSolidShadow(surface, cam, advX, advY, advDeckSide * 0.65 * Math.min(1, advPop), 0, advTerraceZ * advPop);
-      drawSolidIsoBox(
-        surface,
-        cam,
-        advX,
-        advY,
-        advDeckSide * 0.65 * Math.min(1, advPop),
-        0,
-        advTerraceZ * advPop,
-        0x1a2232,
-        0x111724,
-        0x0a0e17,
-      );
-      outlineSolidBox(
-        overlay,
-        cam,
-        advX,
-        advY,
-        advDeckSide * 0.65 * Math.min(1, advPop),
-        0,
-        advTerraceZ * advPop,
-        0x405375,
-      );
+      const underside = advTerraceZ * advPop - 1.2;
+      const floor = projectPx(cam, advX, advY, 0.05);
+      const terrace = projectPx(cam, advX, advY, underside);
+      edge(overlay, terrace, floor, 0x5a468c, 2, true);
+      drawDiamondRing(cam, advX, advY, 2.6, 0.05, PALETTE.fable, 0.35, true);
       // Upper sanctum cap deck at z = advTerraceZ
       drawSolidIsoBox(
         surface,
@@ -1692,7 +1724,7 @@ export const drawIsoHierarchyPixels = (
         advX,
         advY,
         advDeckSide * Math.min(1, advPop),
-        advTerraceZ * advPop - 1.2,
+        underside,
         1.2,
         0x263147,
         0x182132,
@@ -1704,7 +1736,7 @@ export const drawIsoHierarchyPixels = (
         advX,
         advY,
         advDeckSide * Math.min(1, advPop),
-        advTerraceZ * advPop - 1.2,
+        underside,
         1.2,
         hud.fableActive ? PALETTE.fable : 0x2e3b52,
         2,
@@ -2258,7 +2290,8 @@ export const drawIsoHierarchyPixels = (
         px -= Math.floor(tagW * 0.65);
       }
       const isLive = wa.worker.status === "thinking" || wa.worker.status === "tool";
-      const tagCol = wa.worker.status === "done" ? PALETTE.ok : isLive ? PALETTE.astra : PALETTE.textMuted;
+      const statusHue = isLive ? PALETTE.astra : PALETTE.textSecondary;
+      const tagCol = wa.worker.status === "error" ? PALETTE.err : statusHue;
       surface.pixelBadge(px, py, tagStr, tagCol, undefined, 1);
     }
   }
@@ -2276,7 +2309,7 @@ export const drawIsoHierarchyPixels = (
     prLabel: prFoot && toScreenCell(prFoot),
     workers: workerAnchors,
     hoverTip,
-    structure: (x, y) => overlay.coversStructure(x, y),
+    structure: (x, y) => overlay.coversStructure(x, y) || Boolean(overFiles?.(x, y) || overPrs?.(x, y)),
   };
 };
 
@@ -2507,12 +2540,13 @@ export const renderIsoHierarchyOverlay = (
     ink: typeof leadInk,
     onClick?: () => void,
     reach = 6,
+    rowOffsets = [0, 1, -1, 2, -2, 3, -3],
   ): void => {
     const width = widthOf(name);
     const x0 = Math.max(left, Math.min(right - width, cx - Math.floor(width / 2)));
     const y0 = Math.max(firstLabelY, Math.min(botY - 1, cy));
     for (let distance = 0; distance <= reach; distance += 1) {
-      for (const dy of [0, 1, -1, 2, -2, 3, -3]) {
+      for (const dy of rowOffsets) {
         const dx = distance - 2 * Math.abs(dy);
         if (dx < 0) continue;
         for (const x of [x0 + dx, x0 - dx]) {
@@ -2533,7 +2567,7 @@ export const renderIsoHierarchyOverlay = (
   const firstX = Math.min(right - rowWidth, Math.max(left, (ordered[0]?.labelX ?? left) - 3));
   const live = (wa: WorkerAnchor) => wa.worker.status === "thinking" || wa.worker.status === "tool";
   for (const wa of anchors.workers.toSorted((a, b) => Number(live(b)) - Number(live(a)))) {
-    const statusInk = live(wa) ? astraInk : mutedInk;
+    const statusInk = live(wa) ? astraInk : baseInk;
     const ink = wa.worker.status === "error" ? errInk : statusInk;
     const inspect = onInspectWorker ? () => onInspectWorker(wa.worker) : undefined;
     const preceding = ordered.slice(0, ordered.indexOf(wa));
@@ -2544,7 +2578,8 @@ export const renderIsoHierarchyOverlay = (
       compactRow ? botY - 1 : wa.labelY,
       ink,
       inspect,
-      10,
+      12,
+      [0, 1, 2, 3, 4],
     );
   }
   for (const sat of anchors.toolSats) {

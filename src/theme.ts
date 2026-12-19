@@ -40,9 +40,9 @@ export const PALETTE: PaletteHex = {
   border: 0x2b374b,
 
   textPrimary: 0xebf0f7,
-  textSecondary: 0x9ca9bc,
-  textMuted: 0x627187,
-  textFaint: 0x3b475a,
+  textSecondary: 0xa8b6ca,
+  textMuted: 0x7c8ea6,
+  textFaint: 0x5a6b82,
 
   neon: 0x22d3ee,
   neonDim: 0x123e4a,
@@ -264,7 +264,7 @@ export const createInks = (frame: Frame, noColor: boolean): SurfaceInks => {
   const oBg = hex(PALETTE.overlay);
 
   const s = (fg: number, bg: `#${string}`, bold = false, dim = false): number =>
-    makeStyle(frame, noColor, { fg: hex(fg), bg, bold, dim });
+    makeStyle(frame, noColor, { fg: hex(fg), bg, bold, dim: noColor && dim });
 
   return {
     noColor,
