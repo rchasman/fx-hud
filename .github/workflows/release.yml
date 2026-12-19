@@ -1,0 +1,122 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag (for example, v2.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fx-hud-release
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            binary: fx-hud-darwin-arm64
+          - os: ubuntu-latest
+            binary: fx-hud-linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: mv dist/fx-hud dist/${{ matrix.binary }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.binary }}
+          path: dist/${{ matrix.binary }}
+          if-no-files-found: error
+          overwrite: true
+
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install the compiler and capture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld ffmpeg fonts-dejavu-core
+          google-chrome --version
+          curl -fsSL https://github.com/charmbracelet/vhs/releases/download/v2.0.0/vhs_2.0.0_amd64.deb -o vhs.deb
+          curl -fsSL https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64 -o ttyd
+          echo '70b35f7f56b3e25d0b36c7b4acbe72d6b4816bdd39f70804ead6479fb69f8905  vhs.deb' | sha256sum -c -
+          echo '8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55  ttyd' | sha256sum -c -
+          sudo install -m 755 ttyd /usr/local/bin/ttyd
+          sudo dpkg -i vhs.deb
+      - run: npm ci
+      - run: npm run build
+      - run: npm run screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: assets/
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: main
+      - name: Refresh the README images on main
+        run: |
+          mkdir -p main/assets
+          cp assets/*.png assets/*.gif main/assets/
+          cd main
+          git add -- assets/*.png assets/*.gif
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "RDC - Refresh HUD screenshots for $TAG [skip ci]"
+            git push origin HEAD:main
+          fi
+
+  release:
+    needs: [build, screenshots]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish or refresh release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [[ $TAG == v* ]]
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* --verify-tag --generate-notes
+          fi

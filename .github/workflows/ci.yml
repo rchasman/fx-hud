@@ -1,0 +1,27 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Verify the native demo snapshot
+        run: |
+          ./dist/fx-hud --demo --snapshot --color --cols=120 --rows=34 > snapshot.txt
+          grep -F 'LEAD' snapshot.txt
+          grep -F 'CHANGES' snapshot.txt
