@@ -125,6 +125,7 @@ export class BrailleOverlay {
 }
 
 interface FlyingDot {
+  readonly channel: string;
   readonly from: readonly [number, number, number];
   readonly to: readonly [number, number, number];
   readonly arcHeight: number;
@@ -224,6 +225,7 @@ export class IsoParticleSystem {
     this.lastEmit.set(channel, timeMs);
     this.seq += 1;
     this.dots.push({
+      channel,
       from,
       to,
       arcHeight,
@@ -1023,6 +1025,10 @@ const nearestAnchor = <T extends { readonly cellX: number; readonly cellY: numbe
     .toSorted((a, b) => distance(a) - distance(b))[0];
 };
 
+const advisorReturning = (hud: ComputedHud) => hud.mcp.fableDoneAt > 0 && hud.now - hud.mcp.fableDoneAt < 3_200;
+
+export const advisorApproachTarget = (hud: ComputedHud) => hud.fableActive || advisorReturning(hud) ? 1 : 0;
+
 export const drawIsoHierarchyPixels = (
   surface: PixelSurface,
   overlay: BrailleOverlay,
@@ -1036,6 +1042,7 @@ export const drawIsoHierarchyPixels = (
   pointer: { readonly x: number; readonly y: number },
   particleSystem: IsoParticleSystem,
   fullBleed = false,
+  advisorApproach?: number,
 ): IsoStageAnchors => {
   if (!fullBleed) {
     surface.chamferPanel(rect, PALETTE.panel, { groundColor: PALETTE.ground });
@@ -1081,13 +1088,19 @@ export const drawIsoHierarchyPixels = (
   const H = Math.max(2, clip.bottom - clip.top);
   overlay.reset({ x: clip.left, y: clip.top / 2, columns: W, rows: H / 2 });
   const leadTotalTall = 4.2 + Math.max(0.08, ctxVal) * 10.5;
-  const advX = 16;
-  const advY = -9.5;
-  const advisorEngaged = hud.fableActive || advisorSelected ||
-    (hud.mcp.fableDoneAt > 0 && hud.now - hud.mcp.fableDoneAt < 15_000);
-  const advFocusZ = advisorEngaged ? 8.0 : 2.1;
-  const advFocus: readonly [number, number, number] = [advX, advY, advFocusZ];
-  const advRadius = advisorEngaged ? 2.7 : 1.45;
+  const approach = Math.max(0, Math.min(1, advisorApproach ?? advisorApproachTarget(hud)));
+  const advHomeX = 16;
+  const advHomeY = -9.5;
+  const advHomeZ = 2.1;
+  const advCounselX = 8.8;
+  const advCounselY = -4.8;
+  const advCounselZ = 8.6;
+  const advX = advHomeX + (advCounselX - advHomeX) * approach;
+  const advY = advHomeY + (advCounselY - advHomeY) * approach;
+  const advZ = advHomeZ + (advCounselZ - advHomeZ) * approach + Math.sin(approach * Math.PI) * 2.2;
+  const advFocus: readonly [number, number, number] = [advX, advY, advZ];
+  const advCrown: readonly [number, number, number] = [advX, advY, advZ + 3.2];
+  const advRadius = 1.45 + 1.1 * approach;
   const jevX = 12.5;
   const jevY = 6.5;
   const jevZ = 4.2;
@@ -1113,7 +1126,7 @@ export const drawIsoHierarchyPixels = (
   if (swarmHasData && !slots.length) stages.push({ wx: 5, wy: 16, radius: 4, low: -1, high: 8 });
   if (routeHasData) stages.push({ wx: jevX, wy: jevY, radius: 5, low: -1, high: 8 });
   if (advisorHasData) stages.push({
-    wx: advX, wy: advY, radius: advisorEngaged ? 5.5 : 4.2, low: -2, high: advisorEngaged ? advFocusZ + 6.5 : 5,
+    wx: advHomeX, wy: advHomeY, radius: 5.5, low: -2, high: 14.5,
   });
   if (files.length) stages.push({ wx: dockX, wy: dockY, radius: dockSide / 2, low: -dockSide * 0.24, high: 8 });
   if (prs.length) stages.push({ wx: prDockX, wy: prDockY, radius: prSide / 2, low: -prSide * 0.24 - 3, high: 8 });
@@ -1222,7 +1235,7 @@ export const drawIsoHierarchyPixels = (
   if (leadActive) floorPool(0, 0, leadPoolHue, 0.095);
   if (hud.jevActive) floorPool(jevX, jevY, PALETTE.jev, 0.08);
   if (hud.astraActive) floorPool(swarmX.center, swarmY.center, PALETTE.astra, 0.085, Math.max(8, swarmSide * 0.6));
-  if (hud.fableActive) floorPool(advX, advY, PALETTE.fable, 0.085);
+  if (hud.fableActive) floorPool(advHomeX, advHomeY, PALETTE.fable, 0.085);
   if (openPrs.length) floorPool(prDockX, prDockY, PALETTE.ok, 0.08, prSide * 0.7);
   if (files.length) floorPool(dockX, dockY, PALETTE.ok, 0.075, dockSide * 0.7);
 
@@ -1778,34 +1791,34 @@ export const drawIsoHierarchyPixels = (
 
   // 6. Advisor crystal and effort rings
   if (advisorHasData) {
-    queue(advX, advY, () => {
-      const side = advisorEngaged ? 7.2 : 5.6;
+    const ringScale = 0.55 + 0.45 * approach;
+    queue(advHomeX, advHomeY, () => {
+      const side = 5.6;
       const rim = hud.fableActive ? PALETTE.fable : 0x453969;
-      drawDiamondRing(cam, advX, advY, advisorEngaged ? 4.4 : 3.2, 0.05, PALETTE.fable,
-        advisorEngaged ? 0.42 : 0.22, !advisorEngaged);
-      drawSolidIsoBox(surface, cam, advX, advY, side, 0, 0.65, 0x1e1b30, 0x141224, 0x0c0b16);
-      outlineSolidBox(overlay, cam, advX, advY, side, 0, 0.65, rim);
-
-      const advPop = advisorEngaged ? particleSystem.popScale("stage:advisor", timeMs, reducedMotion) : 1;
-      const halfHeight = advisorEngaged ? 3.8 * advPop : 1.9;
-      if (advisorEngaged) {
-        const dish = projectPx(cam, advX, advY, 0.65);
-        const tip = projectPx(cam, advX, advY, advFocusZ - halfHeight);
-        edge(overlay, dish, tip, PALETTE.fableDim, 2, true);
+      drawDiamondRing(cam, advHomeX, advHomeY, 3.2, 0.05, PALETTE.fable, 0.22, true);
+      drawSolidIsoBox(surface, cam, advHomeX, advHomeY, side, 0, 0.65, 0x1e1b30, 0x141224, 0x0c0b16);
+      outlineSolidBox(overlay, cam, advHomeX, advHomeY, side, 0, 0.65, rim);
+    });
+    queue(advX, advY, () => {
+      const halfHeight = 1.9 + 1.6 * approach;
+      if (approach > 0.04) {
+        const dish = projectPx(cam, advHomeX, advHomeY, 0.65);
+        const tip = projectPx(cam, advX, advY, advZ - halfHeight);
+        edge(overlay, dish, tip, 0x5a468c, 2, true);
         const eff = effortCount(hud.fableActive ? hud.mcp.fableActiveEffort : hud.mcp.fableLastEffort);
         for (let i = 0; i < Math.min(4, eff); i += 1) {
-          drawTiltedGyroRing(overlay, cam, ...advFocus, 3 + i * 0.75, 0, 0, PALETTE.fable, 0.85 - i * 0.12);
+          drawTiltedGyroRing(overlay, cam, ...advFocus, (3 + i * 0.75) * ringScale, 0, 0, PALETTE.fable, 0.85 - i * 0.12);
         }
       } else {
-        drawDiamondRing(cam, advX, advY, 2.6, advFocusZ, PALETTE.fableDim, 0.65, true);
+        drawDiamondRing(cam, advX, advY, 2.6, advZ, PALETTE.fableDim, 0.65, true);
       }
-      drawSolidOctahedron(surface, overlay, cam, ...advFocus, advRadius * advPop, halfHeight,
+      drawSolidOctahedron(surface, overlay, cam, ...advFocus, advRadius, halfHeight,
         PALETTE.fable, hud.fableActive, hoverAdvisor ? 0.2 : 0);
     });
     if (hud.fableActive) {
       motionOverlayPasses.push(() => {
         const phase = reducedMotion ? 0 : timeMs / 900;
-        drawTiltedGyroRing(overlay, cam, ...advFocus, 4.1, 0.95, phase, PALETTE.fable, 0.8);
+        drawTiltedGyroRing(overlay, cam, ...advFocus, 4.1 * ringScale, 0.95, phase, PALETTE.fable, 0.8);
         surface.splat(advisorPoint.px, advisorPoint.py, PALETTE.fable, 0.19, glowRadius, clip);
       });
     }
@@ -1950,9 +1963,7 @@ export const drawIsoHierarchyPixels = (
         "flock-advisor",
         220,
         timeMs,
-        advX,
-        advY,
-        advFocusZ + 3.2,
+        ...advCrown,
         5.2,
         PALETTE.fable,
       );
@@ -1961,7 +1972,7 @@ export const drawIsoHierarchyPixels = (
         280,
         timeMs,
         [3, -1, 10.5],
-        advFocus,
+        advCrown,
         3.2,
         1_180,
         PALETTE.fable,
@@ -1973,12 +1984,12 @@ export const drawIsoHierarchyPixels = (
       if (hud.now - hud.mcp.astraDoneAt < 3_200) {
         particleSystem.emitDot("ret-swarm", 340, timeMs, [0, 22, 2.4], [-4, 1, 8.2], 5.2, 1_060, PALETTE.ok, 1.0);
       }
-      if (hud.now - hud.mcp.fableDoneAt < 3_200) {
+      if (advisorReturning(hud)) {
         particleSystem.emitDot(
           "ret-advisor",
           340,
           timeMs,
-          advFocus,
+          advCrown,
           [2, -3, 13.0],
           3.6,
           1_040,
@@ -1993,7 +2004,10 @@ export const drawIsoHierarchyPixels = (
     for (const bird of particleSystem.liveBirds) {
       const progress = (timeMs - bird.bornMs) / Math.max(1, bird.durationMs);
       if (progress >= 0) {
-        drawFlockBird(surface, overlay, cam, bird, progress, timeMs);
+        const liveBird = bird.channel === "flock-advisor"
+          ? { ...bird, centerX: advX, centerY: advY, crownZ: advCrown[2] }
+          : bird;
+        drawFlockBird(surface, overlay, cam, liveBird, progress, timeMs);
       }
     }
 
@@ -2004,8 +2018,8 @@ export const drawIsoHierarchyPixels = (
           surface,
           overlay,
           cam,
-          dot.from,
-          dot.to,
+          dot.channel === "ret-advisor" ? advCrown : dot.from,
+          dot.channel === "adv-direct" ? advCrown : dot.to,
           dot.arcHeight,
           progress,
           dot.hue,
@@ -2035,7 +2049,7 @@ export const drawIsoHierarchyPixels = (
             overlay,
             cam,
             [3, -1, 10.5],
-            advFocus,
+            advCrown,
             3.2,
             progress,
             hue,
@@ -2048,7 +2062,7 @@ export const drawIsoHierarchyPixels = (
             surface,
             overlay,
             cam,
-            advFocus,
+            advCrown,
             [2, -3, 13.0],
             3.6,
             progress,
@@ -2625,6 +2639,7 @@ export const renderIsoHierarchyOverlay = (
   if (h80) place("80% cap", h80.cellX + 5, h80.cellY, hud.neonCtxRatio >= 0.92 ? errInk : astraInk);
   if (routeHasData)
     place("JEV", anchors.route.cellX + 5, anchors.route.cellY, jevInk, () => onInspectLayer("jev"));
+  const counselRows = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8];
   if (advisorHasData)
     place(
       "ADVISOR",
@@ -2632,9 +2647,10 @@ export const renderIsoHierarchyOverlay = (
       anchors.advisor.cellY - 3,
       fableInk,
       () => onInspectLayer("fable"),
-      10,
+      20,
+      counselRows,
     );
-  place("LEAD", anchors.lead.cellX + 7, anchors.lead.cellY, leadInk, () => onInspectLayer("lead"));
+  place("LEAD", anchors.lead.cellX + 7, anchors.lead.cellY, leadInk, () => onInspectLayer("lead"), 20, counselRows);
 
   const addZone = (
     pt: { readonly cellX: number; readonly cellY: number },

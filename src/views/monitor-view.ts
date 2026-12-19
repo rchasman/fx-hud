@@ -30,6 +30,7 @@ import {
   toolGlyph,
 } from "../data.ts";
 import {
+  advisorApproachTarget,
   artifactTraces,
   BrailleOverlay,
   drawIsoHierarchyPixels,
@@ -66,6 +67,7 @@ export interface MonitorMotion {
   readonly overlay: BrailleOverlay;
   readonly isoParticles: IsoParticleSystem;
   readonly ctxRatio: Spring;
+  readonly advisorApproach: Spring;
   readonly totalCost: Transition;
   readonly jevBars: ReadonlyArray<Spring>;
 }
@@ -75,6 +77,7 @@ export const createMonitorMotion = (): MonitorMotion => ({
   surface: new PixelSurface(),
   overlay: new BrailleOverlay(),
   isoParticles: new IsoParticleSystem(),
+  advisorApproach: createSpring(0, { stiffness: 115, damping: 22 }),
   ctxRatio: createSpring(0, { stiffness: 210, damping: 30 }),
   totalCost: createTransition(0, { duration: 420 }),
   jevBars: [
@@ -1444,6 +1447,9 @@ export const renderMonitorView = (
 
   const spin = reducedMotion ? "●" : SPINNER[Math.floor(motion.stageTime / 90) % SPINNER.length] ?? "⠋";
   const ctxVal = store.frozen ? motion.ctxRatio.value : stepSpring(motion.ctxRatio, hud.neonCtxRatio, frame, reducedMotion);
+  const advisorApproach = store.frozen
+    ? motion.advisorApproach.value
+    : stepSpring(motion.advisorApproach, advisorApproachTarget(hud), frame, reducedMotion);
   const jevVals = [0, 1, 2, 3].map((i) =>
     stepSpring(motion.jevBars[i]!, hud.mcp.jevLastBars[i]?.prob ?? 0, frame, reducedMotion),
   );
@@ -1469,7 +1475,7 @@ export const renderMonitorView = (
       onStageRect?.(stageRect);
       anchors = drawIsoHierarchyPixels(
         surface, motion.overlay, stageRect, hud, ctxVal, jevVals, motion.stageTime,
-        store.isoYawDeg, reducedMotion, frame.pointer, motion.isoParticles, showcase,
+        store.isoYawDeg, reducedMotion, frame.pointer, motion.isoParticles, showcase, advisorApproach,
       );
       surface.flush(frame, stageRect);
       motion.overlay.flush(frame, surface);
