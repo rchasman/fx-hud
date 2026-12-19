@@ -445,11 +445,11 @@ const stageDemo = (columns = 180, rows = 80, prepare?: (store: ReturnType<typeof
   const bundle = createHudAppBundle(store, opts, { now: () => FIXED_NOW });
   const app = createTestApp({ ...bundle.options, columns: rect.columns, rows: rect.rows });
   app.settle();
-  const draw = (yaw: number, pointer = { x: -1, y: -1 }) => {
+  const draw = (yaw: number, pointer = { x: -1, y: -1 }, advisorApproach?: number) => {
     const surface = new PixelSurface();
     surface.reset(rect.columns, rect.rows, 0);
     return drawIsoHierarchyPixels(surface, new BrailleOverlay(), rect, hud, hud.neonCtxRatio, [],
-      0, yaw, true, pointer, new IsoParticleSystem(), true);
+      0, yaw, true, pointer, new IsoParticleSystem(), true, advisorApproach);
   };
   return { app, draw, store, rect, hud };
 };
@@ -656,22 +656,54 @@ test("a session with changes and no PRs keeps its file dock without PR nodules",
   assert.doesNotMatch(screen, /\bPRS\b|PR #/);
 });
 
-test("advisor sits below lead and stays inspectable after retracting onto its pad", () => {
+test("advisor glides closer below lead, holds through the return pulse and stays inspectable at home", () => {
   const active = stageDemo();
-  const dormant = stageDemo(180, 80, store => {
-    store.allEvents = store.allEvents.filter(ev => ev.layer !== "fable" || ev.event !== "start");
+  const afterCounsel = (elapsed: number) => stageDemo(180, 80, store => {
+    store.allEvents = store.allEvents.filter(ev => ev.layer !== "fable" || ev.event !== "start")
+      .map(ev => ev.layer === "fable" && ev.event === "done" ? { ...ev, ts: FIXED_NOW - elapsed } : ev);
   });
+  const dormant = afterCounsel(3_200);
   assert.ok(active.hud.fableActive);
   assert.ok(!dormant.hud.fableActive && dormant.hud.mcp.fableDoneAt > 0);
-  assert.ok(FIXED_NOW - dormant.hud.mcp.fableDoneAt > 15_000);
+  assert.equal(FIXED_NOW - dormant.hud.mcp.fableDoneAt, 3_200);
   const raised = active.draw(0);
   assert.ok(raised.advisor.cellY > raised.lead.cellY);
-  assert.ok(dormant.draw(0).advisor.cellY > raised.advisor.cellY);
+  assert.deepEqual(afterCounsel(3_199).draw(0).advisor, raised.advisor);
+  const home = dormant.draw(0);
+  assert.ok(home.advisor.cellY > raised.advisor.cellY);
+  const distance = ({ advisor, lead }: typeof raised) => Math.hypot(advisor.cellX - lead.cellX, advisor.cellY - lead.cellY);
+  assert.ok(distance(raised) < distance(home));
+  const midway = active.draw(0, undefined, 0.5);
+  assert.ok(raised.advisor.cellX < midway.advisor.cellX && midway.advisor.cellX < home.advisor.cellX);
+  assert.ok(midway.advisor.cellY < (raised.advisor.cellY + home.advisor.cellY) / 2 - 1);
+  for (const stage of [home, midway]) {
+    assert.deepEqual(stage.lead, raised.lead);
+    assert.deepEqual(stage.swarm, raised.swarm);
+    assert.deepEqual(stage.route, raised.route);
+  }
   for (const { app, draw, store } of [active, dormant]) {
     const { cellX, cellY } = draw(0).advisor;
     assert.match(draw(0, { x: cellX, y: cellY }).hoverTip?.title ?? "", /^ADVISOR ·/);
     app.click(cellX, cellY);
     assert.match(store.detail?.title ?? "", /^Advisor \(/);
+  }
+});
+
+test("lead and advisor stage labels stay visible through a full sidebar and wide orbit", () => {
+  for (const [columns, rows] of [[56, 44], [120, 34]]) {
+    const opts = baseOpts();
+    const store = createInitialStore(opts);
+    seedDemoStore(store, FIXED_NOW);
+    const bundle = createHudAppBundle(store, opts, { now: () => FIXED_NOW });
+    const app = createTestApp({ ...bundle.options, columns, rows });
+    app.settle();
+    for (let step = 0; step < 30; step += 1) {
+      const stage = app.screen().slice(6, columns === 56 ? 22 : 29);
+      for (const label of ["LEAD", "ADVISOR"]) {
+        assert.ok(stage.some(line => line.includes(label)), `${columns} columns at ${store.isoYawDeg}°: missing ${label}`);
+      }
+      app.press("]");
+    }
   }
 });
 
