@@ -1,0 +1,6 @@
+node_modules/
+dist/
+events.jsonl
+events-*.jsonl
+.DS_Store
+*.log

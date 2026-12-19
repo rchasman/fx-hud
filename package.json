@@ -1,0 +1,39 @@
+{
+  "name": "fx-hud",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Isometric 3D terminal HUD for multi-agent coding sessions, PR hierarchies, and live telemetry",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rchasman/fx-hud.git"
+  },
+  "keywords": [
+    "hud",
+    "terminal",
+    "tui",
+    "isometric",
+    "agents",
+    "telemetry",
+    "scriptc",
+    "typescript"
+  ],
+  "scripts": {
+    "dev": "node fx-hud.ts",
+    "test": "node --test test/*.test.ts",
+    "build": "mkdir -p dist && npx scriptc build fx-hud.ts -o dist/fx-hud",
+    "coverage": "npx scriptc coverage fx-hud.ts",
+    "demo": "node fx-hud.ts --demo",
+    "screenshots": "bash scripts/capture-screenshots.sh",
+    "install:local": "npm run build && mkdir -p ~/.local/bin && printf '#!/bin/sh\\nif [ -x \"%s/dist/fx-hud\" ]; then\\n  exec \"%s/dist/fx-hud\" \"$@\"\\nfi\\nexec node \"%s/fx-hud.ts\" \"$@\"\\n' \"$PWD\" \"$PWD\" \"$PWD\" > ~/.local/bin/fx-hud && chmod +x ~/.local/bin/fx-hud"
+  },
+  "dependencies": {
+    "tui": "^0.2.1"
+  },
+  "devDependencies": {
+    "scriptc": "^0.5.1"
+  },
+  "allowScripts": {
+    "scriptc@0.5.1": true
+  }
+}
