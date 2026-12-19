@@ -37,6 +37,7 @@ const HYDRATE_MAX_BYTES = 262_144;
 const MAX_STORED_EVENTS = 5_000;
 const BUCKET_COUNT = 48;
 const RETURN_WINDOW_MS = 3_200;
+export const inReturnWindow = (doneAt: number, now: number) => doneAt > 0 && now - doneAt < RETURN_WINDOW_MS;
 
 export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -869,6 +870,8 @@ export const foldScopedEvents = (
   let astraTier: WorkerTier = "fast";
   let astraDoneAt = 0;
 
+  let fableActiveWorkerId: string | null = null;
+  let fableLastWorkerId: string | null = null;
   let fableActiveSince: number | null = null;
   let fableActiveEffort = "high";
   let fableCalls = 0;
@@ -972,11 +975,16 @@ export const foldScopedEvents = (
     }
 
     if (ev.layer === "fable") {
+      const workerId = isString(ev.worker_id) ? ev.worker_id.trim() || null : null;
       if (ev.event === "start") {
+        fableActiveWorkerId = workerId;
+        fableLastWorkerId = workerId;
         fableActiveSince = ev.ts;
         fableActiveEffort = ev.effort || "high";
         scopedTimeline.push({ ts: ev.ts, layer: "fable", costDelta: 0, isError: false });
       } else if (ev.event === "done" || ev.event === "error") {
+        if (workerId) fableLastWorkerId = workerId;
+        fableActiveWorkerId = null;
         fableActiveSince = null;
         fableDoneAt = ev.ts;
         fableCalls += 1;
@@ -1239,6 +1247,8 @@ export const foldScopedEvents = (
     astraTier,
     astraDoneAt,
 
+    fableActiveWorkerId,
+    fableLastWorkerId,
     fableActiveSince,
     fableActiveEffort,
     fableCalls,
@@ -1470,7 +1480,7 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
       layer: "fable",
       ok: true,
       live: true,
-      title: `advisor (${mcp.fableActiveEffort})`,
+      title: `advisor${mcp.fableActiveWorkerId ? ` → ${mcp.fableActiveWorkerId}` : ""} (${mcp.fableActiveEffort})`,
       detail: "reasoning",
       durationMs: Math.max(100, nowMs - mcp.fableActiveSince),
       costUsd: 0,
@@ -1571,6 +1581,9 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
   const jevActive = mcp.jevActiveSince !== null;
   const jevElapsedMs = jevActive ? Math.max(0, nowMs - (mcp.jevActiveSince ?? nowMs)) : 0;
   const fableActive = mcp.fableActiveSince !== null || nativeAdvisorActive;
+  const fableReturnActive = inReturnWindow(mcp.fableDoneAt, nowMs);
+  const returningWorkerId = fableReturnActive ? mcp.fableLastWorkerId : null;
+  const fableTargetWorkerId = fableActive ? mcp.fableActiveWorkerId : returningWorkerId;
   const fableElapsedSec =
     mcp.fableActiveSince !== null
       ? Math.max(0, Math.floor((nowMs - mcp.fableActiveSince) / 1000))
@@ -1583,9 +1596,9 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
 
   const anyActive = neonPhase !== "idle" || jevActive || astraActive || fableActive;
   const returnBusActive =
-    nowMs - mcp.astraDoneAt < RETURN_WINDOW_MS ||
-    nowMs - mcp.fableDoneAt < RETURN_WINDOW_MS ||
-    nowMs - mcp.jevDoneAt < RETURN_WINDOW_MS;
+    inReturnWindow(mcp.astraDoneAt, nowMs) ||
+    fableReturnActive ||
+    inReturnWindow(mcp.jevDoneAt, nowMs);
 
   const stale = store.lastPollOkMs > 0 && nowMs - store.lastPollOkMs > 8_000;
   const sessionTitle = activeSession?.title || store.rexSessionLabel || "standby";
@@ -1664,6 +1677,7 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
     workers,
 
     fableActive,
+    fableTargetWorkerId,
     fableCost,
     fableElapsedSec,
 

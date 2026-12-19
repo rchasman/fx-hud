@@ -233,6 +233,8 @@ export interface ScopedMcpState {
   readonly astraTier: WorkerTier;
   readonly astraDoneAt: number;
 
+  readonly fableActiveWorkerId: string | null;
+  readonly fableLastWorkerId: string | null;
   readonly fableActiveSince: number | null;
   readonly fableActiveEffort: string;
   readonly fableCalls: number;
@@ -345,6 +347,7 @@ export interface ComputedHud {
   readonly workers: ReadonlyArray<WorkerState>;
 
   readonly fableActive: boolean;
+  readonly fableTargetWorkerId: string | null;
   readonly fableCost: number;
   readonly fableElapsedSec: number;
 
