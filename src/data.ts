@@ -17,6 +17,7 @@ import type {
   PrItem,
   ActiveToolInfo,
   BusParticle,
+  ChildSessionLink,
   CliOptions,
   ComputedHud,
   HudStore,
@@ -32,9 +33,16 @@ import type {
 } from "./types.ts";
 
 const SESSIONS_V2_DIR = join(homedir(), ".fx", "sessions", "v2");
+export const sessionDirectory = (id: string): string | null => {
+  if (!id || id === "." || id === ".." || basename(id) !== id) return null;
+  return join(SESSIONS_V2_DIR, id);
+};
+
+const MAX_AGENT_DEPTH = 8;
 const NEON_CONTEXT_WINDOW = 1_000_000;
 const HYDRATE_MAX_BYTES = 262_144;
 const MAX_STORED_EVENTS = 5_000;
+const TRIMMED_EVENTS_SIZE = Math.floor(MAX_STORED_EVENTS * 0.8);
 const BUCKET_COUNT = 48;
 const RETURN_WINDOW_MS = 3_200;
 export const inReturnWindow = (doneAt: number, now: number) => doneAt > 0 && now - doneAt < RETURN_WINDOW_MS;
@@ -55,6 +63,7 @@ export const createInitialStore = (opts: CliOptions): HudStore => ({
   showTraces: null,
   panelMode: "traces",
   compactFocus: null,
+  collapsedTraceUids: new Set(),
   traceScrollOffset: 0,
   frozen: false,
   helpOpen: false,
@@ -167,6 +176,8 @@ export const parseHudEvent = (parsed: unknown): HudEvent | null => {
     return null;
   }
   const bars = parseJevBars(parsed.bars);
+  const lanes = parsed.jev_lanes;
+  const mode = parsed.jev_mode;
   const ultrafast = typeof parsed.ultrafast === "boolean" ? parsed.ultrafast : undefined;
   return {
     ts: parsed.ts,
@@ -174,6 +185,16 @@ export const parseHudEvent = (parsed: unknown): HudEvent | null => {
     layer,
     event,
     id: parsed.id,
+    call_id: isString(parsed.call_id) ? parsed.call_id : undefined,
+    session_id: isString(parsed.session_id) ? parsed.session_id : undefined,
+    jev_mode: mode === "route" || mode === "batch" || mode === "evaluate" ? mode : undefined,
+    jev_high_risk: typeof parsed.jev_high_risk === "boolean" ? parsed.jev_high_risk : undefined,
+    jev_risk_prob: isNumber(parsed.jev_risk_prob) ? parsed.jev_risk_prob : undefined,
+    jev_batch_total: isNumber(parsed.jev_batch_total) ? parsed.jev_batch_total : undefined,
+    jev_batch_ok: isNumber(parsed.jev_batch_ok) ? parsed.jev_batch_ok : undefined,
+    jev_lanes: isRecord(lanes) && isNumber(lanes.inline) && isNumber(lanes.swarm) && isNumber(lanes.advisor)
+      ? { inline: lanes.inline, swarm: lanes.swarm, advisor: lanes.advisor }
+      : undefined,
     cwd: isString(parsed.cwd) ? parsed.cwd : undefined,
     model: isString(parsed.model) ? parsed.model : undefined,
     duration_ms: isNumber(parsed.duration_ms) ? parsed.duration_ms : undefined,
@@ -197,6 +218,19 @@ export const parseHudEvent = (parsed: unknown): HudEvent | null => {
   };
 };
 
+const parseLiveAgents = (raw: unknown, depth = 0): LiveSubagent[] => {
+  if (!Array.isArray(raw) || depth >= MAX_AGENT_DEPTH) return [];
+  return raw.filter(isRecord).map((ag) => ({
+    id: isString(ag.id) ? ag.id : "",
+    name: isString(ag.name) ? ag.name : "agent",
+    model: [ag.saved_model, ag.model].find(isString) ?? "",
+    state: isString(ag.state) ? ag.state : "idle",
+    tool: isString(ag.tool) ? ag.tool : undefined,
+    address: isString(ag.address) ? ag.address : undefined,
+    agents: parseLiveAgents(ag.agents, depth + 1),
+  }));
+};
+
 export const parseLiveSessions = (raw: unknown): ReadonlyArray<LiveFxSession> => {
   if (!isRecord(raw) || !Array.isArray(raw.sessions)) {
     return [];
@@ -205,25 +239,6 @@ export const parseLiveSessions = (raw: unknown): ReadonlyArray<LiveFxSession> =>
   for (const item of raw.sessions) {
     if (!isRecord(item) || !isString(item.id)) {
       continue;
-    }
-    const rawAgents = Array.isArray(item.agents) ? item.agents : [];
-    const agents: Array<LiveSubagent> = [];
-    for (const ag of rawAgents) {
-      if (!isRecord(ag)) {
-        continue;
-      }
-      const agModel = isString(ag.saved_model)
-        ? ag.saved_model
-        : isString(ag.model)
-          ? ag.model
-          : "";
-      agents.push({
-        id: isString(ag.id) ? ag.id : "",
-        name: isString(ag.name) ? ag.name : "agent",
-        model: agModel,
-        state: isString(ag.state) ? ag.state : "idle",
-        tool: isString(ag.tool) ? ag.tool : undefined,
-      });
     }
     sessions.push({
       id: item.id,
@@ -234,7 +249,7 @@ export const parseLiveSessions = (raw: unknown): ReadonlyArray<LiveFxSession> =>
       pid: isNumber(item.pid) ? item.pid : null,
       createdAtMs: isNumber(item.created_at_ms) ? item.created_at_ms : 0,
       updatedAtMs: isNumber(item.updated_at_ms) ? item.updated_at_ms : 0,
-      agents,
+      agents: parseLiveAgents(item.agents),
     });
   }
   return sessions.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
@@ -325,7 +340,12 @@ export const pushEventToStore = (
 ): void => {
   store.allEvents.push(ev);
   if (store.allEvents.length > MAX_STORED_EVENTS) {
-    store.allEvents = store.allEvents.slice(-Math.floor(MAX_STORED_EVENTS * 0.8));
+    let excess = store.allEvents.length - TRIMMED_EVENTS_SIZE;
+    store.allEvents = store.allEvents.filter(({ event }) => {
+      if (excess === 0 || event === "start" || event === "done" || event === "error") return true;
+      excess -= 1;
+      return false;
+    }).slice(-TRIMMED_EVENTS_SIZE);
   }
   spawnParticleForEvent(store, ev, nowMs, animateAllowed);
 };
@@ -483,7 +503,9 @@ export const readSessionLog = (
   cache: Map<string, SessionLogSnapshot>,
   logPathOverride?: string,
 ): SessionLogSnapshot | null => {
-  const logPath = logPathOverride ?? join(SESSIONS_V2_DIR, sessionId, "log.jsonl");
+  const directory = sessionDirectory(sessionId);
+  if (!directory) return null;
+  const logPath = logPathOverride ?? join(directory, "log.jsonl");
   if (!existsSync(logPath)) {
     return cache.get(sessionId) ?? null;
   }
@@ -523,6 +545,7 @@ export const readSessionLog = (
     const mentions: PrCandidate[] = [];
     const recentTools: Array<string> = [];
     const modifiedFilesMap = new Map<string, number>();
+    const childSessionsMap = new Map<string, ChildSessionLink>();
     const leadSpans: Array<LeadSpanRecord> = [];
     const modelCalls: Array<{
       readonly ts: number;
@@ -542,6 +565,9 @@ export const readSessionLog = (
         continue;
       }
       const relevant =
+        line.includes('"child_spawned"') ||
+        line.includes('"child_finished"') ||
+        line.includes('"snapshot"') ||
         line.includes('"usage"') ||
         line.includes('"prefs"') ||
         line.includes('"tool_running"') ||
@@ -565,7 +591,43 @@ export const readSessionLog = (
         if (isNumber(parsed.turn) && parsed.turn > turnNumber) {
           turnNumber = parsed.turn;
         }
-        if (parsed.kind === "set" && isString(parsed.key)) {
+        const turn = isNumber(parsed.turn) ? parsed.turn : undefined;
+        if (parsed.kind === "snapshot" && isRecord(parsed.state) && Array.isArray(parsed.state.children)) {
+          for (const child of parsed.state.children.filter(isRecord)) {
+            if (!isString(child.id)) continue;
+            const previous = childSessionsMap.get(child.id);
+            const spawn = isRecord(child.spawn_data) ? child.spawn_data : {};
+            childSessionsMap.set(child.id, {
+              childId: child.id,
+              name: previous?.name ?? (isString(spawn.agent) ? spawn.agent : child.id),
+              profile: previous?.profile ?? (isString(spawn.profile) ? spawn.profile : undefined),
+              workId: previous?.workId ?? (isString(child.work_id) ? child.work_id : undefined),
+              spawnedAt: previous?.spawnedAt ?? (isNumber(child.spawned_at) ? child.spawned_at : 0),
+              finishedAt: previous?.finishedAt ?? (isNumber(child.finished_at) ? child.finished_at : undefined),
+              outcome: previous?.outcome ?? (isString(child.outcome) ? child.outcome : undefined),
+            });
+          }
+        } else if (parsed.kind === "child_spawned" && isString(parsed.child)) {
+          const data = isRecord(parsed.data) ? parsed.data : {};
+          childSessionsMap.set(parsed.child, {
+            childId: parsed.child,
+            name: isString(data.agent) ? data.agent : parsed.child,
+            profile: isString(data.profile) ? data.profile : undefined,
+            workId: isString(parsed.work_id) ? parsed.work_id : undefined,
+            spawnedAt: ts,
+          });
+        } else if (parsed.kind === "child_finished" && isString(parsed.child)) {
+          const previous = childSessionsMap.get(parsed.child);
+          childSessionsMap.set(parsed.child, {
+            childId: parsed.child,
+            name: previous?.name ?? parsed.child,
+            profile: previous?.profile,
+            workId: previous?.workId,
+            spawnedAt: previous?.spawnedAt ?? 0,
+            finishedAt: ts,
+            outcome: isString(parsed.outcome) ? parsed.outcome : previous?.outcome,
+          });
+        } else if (parsed.kind === "set" && isString(parsed.key)) {
           if (parsed.key === "usage" && isRecord(parsed.value)) {
             usage = {
               input_tokens: isNumber(parsed.value.input_tokens) ? parsed.value.input_tokens : 0,
@@ -619,6 +681,7 @@ export const readSessionLog = (
               id: isString(data.generation_id) ? data.generation_id : `mc-${ts}`,
               ts,
               kind: "model",
+              turn,
               ok: outcomeOk,
               title: `model ${finish}`,
               target: inTok > 0 ? `ctx ${formatTokens(inTok)}` : "",
@@ -670,6 +733,8 @@ export const readSessionLog = (
               id: callId,
               ts,
               kind: "tool",
+              turn,
+              toolName,
               ok,
               title: target.length > 0 ? `${toolName} ${target}` : toolName,
               target,
@@ -788,7 +853,8 @@ export const readSessionLog = (
       modifiedFiles: recentFiles.map(([path]) => path),
       modifiedFileTimes: Object.fromEntries(recentFiles),
       prCandidates: mergePrCandidates([mentions]),
-      leadSpans: leadSpans.slice(-40),
+      childSessions: Array.from(childSessionsMap.values()),
+      leadSpans: leadSpans.slice(-120),
       tokensPerSec,
       burnRatePerMin,
       turnsTo80Pct,
@@ -835,6 +901,45 @@ export const parseFableSegments = (raw: string): ReadonlyArray<string> => {
   return segments;
 };
 
+const workerKey = (swarmId: string, workerId: string): string => `${swarmId}::${workerId}`;
+const byTime = (a: TraceItem, b: TraceItem): number => a.ts - b.ts;
+const toolTitle = (name: string, target: string): string => target ? `${name} ${target}` : name;
+
+const foldWorkerTools = (
+  ev: HudEvent, wid: string, active: readonly ActiveToolInfo[], completed: TraceItem[],
+): readonly ActiveToolInfo[] => {
+  const close = (matched: ActiveToolInfo | undefined, ok: boolean): void => {
+    const end = ev.event === "tool_end";
+    const name = (end ? ev.tool : undefined) || matched?.name || "tool";
+    const target = (end ? ev.target : undefined) ?? matched?.target ?? "";
+    const elapsed = matched ? Math.max(1, ev.ts - matched.ts) : null;
+    completed.push({
+      uid: `${workerKey(ev.id, wid)}:tool:${matched?.id ?? ev.call_id ?? ev.ts}:${completed.length}`,
+      ts: ev.ts, kind: "tool", layer: "astra", swarmId: ev.id, ok,
+      title: toolTitle(name, target), detail: target,
+      durationMs: end && isNumber(ev.duration_ms) ? ev.duration_ms : elapsed,
+      costUsd: 0, estimated: false, raw: ev,
+    });
+  };
+  if (ev.event === "tool_start") {
+    return [...active, {
+      id: ev.call_id ?? `${ev.id}:${wid}:${ev.tool}:${ev.ts}`,
+      name: ev.tool ?? "tool", target: ev.target ?? "", ts: ev.ts,
+    }];
+  }
+  if (ev.event === "tool_end") {
+    const matched = active.find(tool => tool.id === ev.call_id)
+      ?? active.findLast(tool => tool.name === ev.tool);
+    close(matched, ev.ok !== false);
+    return matched ? active.filter(tool => tool !== matched) : active;
+  }
+  if (ev.event === "done" || ev.event === "error") {
+    for (const tool of active) close(tool, ev.event === "done" && ev.ok !== false);
+    return [];
+  }
+  return active;
+};
+
 export const foldScopedEvents = (
   events: ReadonlyArray<HudEvent>,
   clearedAtMs: number,
@@ -862,6 +967,8 @@ export const foldScopedEvents = (
   let astraSwarmStartedAt: number | null = null;
   let astraLastWallMs: number | null = null;
   const workerMap = new Map<string, WorkerState>();
+  const seenSwarms = new Set<string>();
+  const workerToolSpans = new Map<string, TraceItem[]>();
   let astraRuns = 0;
   let astraCostUsd = 0;
   let astraCostEstimated = false;
@@ -962,6 +1069,7 @@ export const foldScopedEvents = (
           uid: `${ev.id}-${ev.ts}-${traceItems.length}`,
           ts: ev.ts,
           layer: "jev",
+          kind: "route",
           ok: ev.event === "done" && ev.ok !== false,
           title: `${cleanJevName(ev.summary || "eval")}${probSuffix}`,
           detail: ev.detail || ev.summary || "",
@@ -1007,6 +1115,7 @@ export const foldScopedEvents = (
           uid: `${ev.id}-${ev.ts}-${traceItems.length}`,
           ts: ev.ts,
           layer: "fable",
+          kind: "advisor",
           ok: ev.event === "done" && ev.ok !== false,
           title: `${fableLastEffort} ${segs.join(" ")}`.trim(),
           detail: ev.detail || ev.summary || "",
@@ -1021,19 +1130,24 @@ export const foldScopedEvents = (
 
     if (ev.layer === "astra") {
       const tier = parseTier(ev.tier, ev.ultrafast);
-      if (ev.event === "start") {
+      if (!seenSwarms.has(ev.id) || ev.event === "start") {
+        seenSwarms.add(ev.id);
         astraActiveSwarmId = ev.id;
+        astraDoneAt = 0;
+        astraSwarmStartedAt = null;
+      }
+      if (ev.event === "start") {
         astraSwarmStartedAt = ev.ts;
         astraRuns += 1;
         astraTier = tier;
-        workerMap.clear();
         scopedTimeline.push({ ts: ev.ts, layer: "astra", costDelta: 0, isError: false });
         const ids = (ev.summary || "")
           .split(",")
           .map((part) => part.trim())
           .filter((part) => part.length > 0);
         for (const wid of ids) {
-          workerMap.set(wid, {
+          workerMap.set(workerKey(ev.id, wid), {
+            sessionId: ev.session_id,
             id: wid,
             swarmId: ev.id,
             source: "mcp",
@@ -1051,79 +1165,32 @@ export const foldScopedEvents = (
       }
 
       const wid = ev.worker_id || "w1";
-      const existing = workerMap.get(wid);
+      const key = workerKey(ev.id, wid);
+      const existing = workerMap.get(key);
       const startedAt = existing?.startedAt ?? ev.ts;
-      const workerTier = existing?.tier ?? tier;
-      const workerModel = ev.model ?? existing?.model;
-
-      if (ev.event === "progress") {
-        workerMap.set(wid, {
-          id: wid,
-          swarmId: ev.id,
-          source: "mcp",
-          status: "thinking",
-          model: workerModel,
-          tier: workerTier,
-          summary: ev.summary,
-          startedAt,
-          updatedAt: ev.ts,
-          durationMs: null,
-          costUsd: existing?.costUsd ?? 0,
-          costEstimated: existing?.costEstimated ?? false,
-        });
-        scopedTimeline.push({ ts: ev.ts, layer: "astra", costDelta: 0, isError: false });
-      } else if (ev.event === "tool_start") {
-        workerMap.set(wid, {
-          id: wid,
-          swarmId: ev.id,
-          source: "mcp",
-          status: "tool",
-          model: workerModel,
-          tier: workerTier,
-          tool: ev.tool,
-          target: ev.target,
-          startedAt,
-          updatedAt: ev.ts,
-          durationMs: null,
-          costUsd: existing?.costUsd ?? 0,
-          costEstimated: existing?.costEstimated ?? false,
-        });
-        scopedTimeline.push({ ts: ev.ts, layer: "astra", costDelta: 0, isError: false });
-      } else if (ev.event === "tool_end") {
-        workerMap.set(wid, {
-          id: wid,
-          swarmId: ev.id,
-          source: "mcp",
-          status: "thinking",
-          model: workerModel,
-          tier: workerTier,
-          tool: ev.tool,
-          startedAt,
-          updatedAt: ev.ts,
-          durationMs: null,
-          costUsd: existing?.costUsd ?? 0,
-          costEstimated: existing?.costEstimated ?? false,
-        });
-      } else if (ev.event === "done" || ev.event === "error") {
+      const completed = workerToolSpans.get(key) ?? [];
+      const activeTools = foldWorkerTools(ev, wid, existing?.activeTools ?? [], completed);
+      workerToolSpans.set(key, completed);
+      const latest = activeTools.at(-1);
+      const recentTools = existing?.recentTools ?? [];
+      const worker: WorkerState = {
+        id: wid, swarmId: ev.id, source: "mcp", startedAt, updatedAt: ev.ts,
+        sessionId: ev.session_id ?? existing?.sessionId,
+        model: ev.model ?? existing?.model, tier: existing?.tier ?? tier,
+        status: latest ? "tool" : "thinking", tool: latest?.name, target: latest?.target,
+        activeTools, recentTools: ev.event === "tool_start" ? [...recentTools.slice(-11), ev.tool ?? "tool"] : recentTools,
+        summary: ev.summary, durationMs: null, costUsd: existing?.costUsd ?? 0,
+        costEstimated: existing?.costEstimated ?? false,
+      };
+      if (ev.event === "done" || ev.event === "error") {
         const ok = ev.event === "done" && ev.ok !== false;
         const durMs = isNumber(ev.duration_ms) ? ev.duration_ms : Math.max(0, ev.ts - startedAt);
-        if (ev.worker_id || workerMap.size === 0) {
-          workerMap.set(wid, {
-            id: wid,
-            swarmId: ev.id,
-            source: "mcp",
-            status: ok ? "done" : "error",
-            model: workerModel,
-            tier: workerTier,
-            tool: existing?.tool,
-            target: existing?.target,
+        const swarmSummary = !ev.worker_id && !existing && Array.from(workerMap.values()).some(w => w.swarmId === ev.id);
+        if (!swarmSummary) {
+          workerMap.set(key, {
+            ...worker, status: ok ? "done" : "error",
             summary: ev.summary || (ok ? "verified" : "failed"),
-            startedAt,
-            updatedAt: ev.ts,
-            durationMs: durMs,
-            costUsd: eventCost,
-            costEstimated: Boolean(ev.cost_estimated),
-            usage: ev.usage,
+            durationMs: durMs, costUsd: eventCost, costEstimated: Boolean(ev.cost_estimated), usage: ev.usage,
           });
         }
         if (!countedCostKeys.has(dedupeKey)) {
@@ -1133,27 +1200,31 @@ export const foldScopedEvents = (
           astraOutTokens += ev.usage?.output_tokens ?? 0;
           scopedTimeline.push({ ts: ev.ts, layer: "astra", costDelta: eventCost, isError: !ok });
         }
-        astraDoneAt = ev.ts;
-        if (astraSwarmStartedAt !== null) {
-          astraLastWallMs = Math.max(0, ev.ts - astraSwarmStartedAt);
-        } else {
-          astraLastWallMs = durMs;
+        if (astraActiveSwarmId === null || astraActiveSwarmId === ev.id) {
+          astraDoneAt = ev.ts;
+          astraLastWallMs = astraSwarmStartedAt === null ? durMs : Math.max(0, ev.ts - astraSwarmStartedAt);
         }
         if (ev.cost_estimated) {
           astraCostEstimated = true;
         }
         traceItems.push({
-          uid: `${ev.id}-${wid}-${ev.ts}-${traceItems.length}`,
+          uid: swarmSummary ? `swarm:${ev.id}` : `wk:${ev.id}:${wid}`,
+          kind: swarmSummary ? "swarm" : "worker", swarmId: ev.id, children: [...completed].sort(byTime),
           ts: ev.ts,
           layer: "astra",
           ok,
-          title: `${wid} ${ev.summary || (ok ? "verified" : "error")}`,
+          title: `${swarmSummary ? "swarm" : wid} ${ev.summary || (ok ? "verified" : "error")}`,
           detail: ev.detail || ev.target || "",
           durationMs: durMs,
           costUsd: eventCost,
           estimated: Boolean(ev.cost_estimated),
           raw: ev,
         });
+      } else {
+        workerMap.set(key, worker);
+        if (ev.event !== "tool_end") {
+          scopedTimeline.push({ ts: ev.ts, layer: "astra", costDelta: 0, isError: false });
+        }
       }
     }
   }
@@ -1218,6 +1289,7 @@ export const foldScopedEvents = (
     });
   }
 
+  const allWorkers = Array.from(workerMap.values());
   return {
     jevActiveSince,
     jevCalls,
@@ -1238,7 +1310,9 @@ export const foldScopedEvents = (
     astraActiveSwarmId,
     astraSwarmStartedAt,
     astraLastWallMs,
-    astraWorkers: Array.from(workerMap.values()),
+    astraWorkers: allWorkers.filter(w => w.swarmId === astraActiveSwarmId),
+    liveWorkers: allWorkers.filter(w => w.status === "thinking" || w.status === "tool"),
+    workerToolSpans: Object.fromEntries(workerToolSpans),
     astraRuns,
     astraCostUsd,
     astraCostEstimated,
@@ -1266,12 +1340,44 @@ export const foldScopedEvents = (
   };
 };
 
-export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
+const sessionSpans = (
+  spans: readonly LeadSpanRecord[], clearedAt: number, layer: TraceItem["layer"],
+  sessionId?: string, agent?: string,
+): TraceItem[] => spans.filter(sp => sp.ts >= clearedAt).map(sp => ({
+  uid: `${sessionId ?? "lead"}-${sp.id}-${sp.ts}`,
+  ts: sp.ts, kind: sp.kind, layer, ok: sp.ok, title: sp.title, detail: sp.target,
+  durationMs: sp.durationMs, costUsd: sp.costUsd, estimated: false,
+  raw: sessionId ? { ...sp, session_id: sessionId, agent } : sp,
+}));
+
+const liveToolItems = (
+  tools: readonly ActiveToolInfo[], nowMs: number, layer: TraceItem["layer"],
+  owner: string, metadata: Record<string, unknown>,
+): TraceItem[] => tools.map(tool => ({
+  uid: `live-${owner}-${tool.id}`, ts: layer === "lead" ? nowMs + 3 : nowMs,
+  kind: "tool", layer, ok: true, live: true,
+  title: toolTitle(tool.name, tool.target), detail: tool.target || tool.name,
+  durationMs: Math.max(100, nowMs - tool.ts), costUsd: 0, estimated: false,
+  raw: { ...metadata, layer, live: true, phase: "tool", tool: tool.name, target: tool.target, call_id: tool.id },
+}));
+
+const liveAgentTools = (
+  ag: LiveSubagent | undefined, snap: SessionLogSnapshot | null, nowMs: number,
+): readonly ActiveToolInfo[] => {
+  if (ag?.state !== "working") return [];
+  if (snap?.activeTools.length) return snap.activeTools;
+  const name = ag.tool || snap?.activeTool;
+  return name ? [{ id: `${ag.id}-${name}`, name, target: snap?.activeToolTarget ?? "", ts: snap?.phaseSinceMs ?? nowMs }] : [];
+};
+
+export const selectedSession = (store: HudStore): LiveFxSession | undefined => {
   const chosenId = store.pinnedSessionId ?? store.activeSessionId;
-  const activeSession =
-    store.liveSessions.find((s) => s.id === chosenId) ?? store.liveSessions[0];
-  const targetSessions =
-    store.scope === "all" ? store.liveSessions : activeSession ? [activeSession] : [];
+  return store.liveSessions.find(s => s.id === chosenId) ?? store.liveSessions[0];
+};
+
+export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
+  const activeSession = selectedSession(store);
+  const targetSessions = store.scope === "all" ? store.liveSessions : [activeSession].filter(s => s !== undefined);
 
   const mcp = foldScopedEvents(store.allEvents, store.clearedAtMs, store.scope, activeSession, nowMs);
 
@@ -1314,6 +1420,88 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
     const candidates = eventMatchesSession(ev, activeSession) ? activeCandidates : otherCandidates;
     candidates.push(...prMentions(text, ev.ts, `${ev.layer}:${ev.worker_id ?? ev.id}`, classifyMcpPrText(text)));
   }
+  const nativeTraces: TraceItem[] = [];
+  const visited = new Set(targetSessions.map(sess => sess.id));
+  const walkAgents = (
+    parentId: string, agents: readonly LiveSubagent[], links: readonly ChildSessionLink[],
+    candidates: PrCandidate[], depth = 0,
+  ): TraceItem[] => {
+    if (depth >= MAX_AGENT_DEPTH) return [];
+    const live = new Map(agents.map(ag => [ag.id, ag]));
+    const history = new Map(links.map(link => [link.childId, link]));
+    const traces: TraceItem[] = [];
+    for (const childId of new Set([...live.keys(), ...history.keys()])) {
+      if (!childId || visited.has(childId)) continue;
+      visited.add(childId);
+      const ag = live.get(childId);
+      const link = history.get(childId);
+      const name = ag?.name || link?.name || childId.slice(0, 8);
+      const profile = link?.profile;
+      const isWorking = ag?.state === "working";
+      const finished = !ag && link?.finishedAt !== undefined ? store.sessionCache.get(childId) : undefined;
+      const snap = finished ?? readSessionLog(childId, ag?.model || "openai/gpt-6.3-astra-fast", ag?.state ?? "idle", store.sessionCache);
+      const model = snap?.model || ag?.model || "";
+      const advisor = /opus|fable|reviewer|advisor/i.test(`${model} ${name} ${profile ?? ""}`);
+      const layer = advisor ? "fable" : "astra";
+      const swarmId = `subagent:${parentId}`;
+      const activeTools = liveAgentTools(ag, snap, nowMs);
+      const latest = activeTools.at(-1);
+      const ok = !/error|fail|cancel|abort/i.test(link?.outcome ?? ag?.state ?? "");
+      const phase = snap?.phase === "writing" ? "writing" : "thinking";
+      const activeStatus = latest ? "tool" : phase;
+      const status = isWorking ? activeStatus : link?.outcome ?? "done";
+      const startedAt = link?.spawnedAt || snap?.phaseSinceMs || nowMs;
+      const costUsd = snap?.costUsd ?? 0;
+      for (const pr of snap?.prCandidates ?? []) {
+        candidates.push({ ...pr, source: `subagent:${name} ${pr.source}` });
+      }
+      if (advisor) {
+        nativeAdvisorCalls += 1;
+        nativeAdvisorActive ||= isWorking;
+        nativeAdvisorCost += costUsd;
+        nativeAdvisorInTokens += snap?.usage.input_tokens ?? 0;
+        nativeAdvisorOutTokens += snap?.usage.output_tokens ?? 0;
+      } else {
+        nativeAstraCost += costUsd;
+        if (ag) {
+          const workingStatus = latest ? "tool" : "thinking";
+          const finishedStatus = ok ? "done" : "error";
+          nativeSubagentWorkers.push({
+            id: name, sessionId: childId, swarmId, source: "subagent",
+            status: isWorking ? workingStatus : finishedStatus,
+            model: model || "openai/gpt-6.3-astra-fast", tier: model.includes("fast") ? "fast" : "standard",
+            activeTools, recentTools: snap?.recentTools, tool: latest?.name, target: latest?.target,
+            summary: isWorking ? latest?.name ?? "working" : "subagent",
+            startedAt, updatedAt: snap?.mtimeMs ?? nowMs, durationMs: null,
+            costUsd, costEstimated: false, usage: snap?.usage,
+          });
+        }
+      }
+      const raw = { id: swarmId, session_id: childId, agent: name, profile, status, model,
+        work_id: link?.workId, outcome: link?.outcome, address: ag?.address };
+      const children = sessionSpans(snap?.leadSpans ?? [], store.clearedAtMs, layer, childId, name);
+      children.push(...walkAgents(childId, ag?.agents ?? [], snap?.childSessions ?? [], candidates, depth + 1));
+      if (latest) {
+        children.push(...liveToolItems(activeTools, nowMs, layer, childId, raw));
+      } else if (isWorking) {
+        children.push({
+          uid: `live-phase-${childId}`, ts: nowMs, layer, kind: "phase", live: true, ok: true,
+          title: phase, detail: phase, durationMs: Math.max(100, nowMs - (snap?.phaseSinceMs ?? startedAt)),
+          costUsd: 0, estimated: false, raw: { ...raw, phase, live: true },
+        });
+      }
+      children.sort(byTime);
+      const ts = isWorking ? nowMs : link?.finishedAt ?? children.at(-1)?.ts ?? snap?.mtimeMs;
+      if (ts === undefined || ts < store.clearedAtMs || (!children.length && link?.finishedAt === undefined)) continue;
+      traces.push({
+        uid: `subagent-${childId}`, ts, kind: advisor ? "advisor" : "subagent", layer, swarmId,
+        live: isWorking, ok, title: isWorking && !latest ? `${name}: ${phase}` : name,
+        detail: status, durationMs: Math.max(0, ts - startedAt), costUsd, estimated: false, raw, children,
+      });
+    }
+    return traces;
+  };
+
   for (const sess of targetSessions) {
     const candidates = sess.id === activeSession?.id ? activeCandidates : otherCandidates;
     const snap = readSessionLog(sess.id, sess.model, sess.state, store.sessionCache);
@@ -1346,60 +1534,7 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
         turnsTo80Pct = snap.turnsTo80Pct;
       }
     }
-    for (const ag of sess.agents) {
-      if (!ag.id) {
-        continue;
-      }
-      const agSnap = readSessionLog(
-        ag.id,
-        ag.model || "openai/gpt-6.3-astra-fast",
-        ag.state,
-        store.sessionCache,
-      );
-      for (const pr of agSnap?.prCandidates ?? []) {
-        candidates.push({ ...pr, source: `subagent:${ag.name || ag.id.slice(0, 8)} ${pr.source}` });
-      }
-      const agModel = agSnap?.model || ag.model || "";
-      const isAdvisorAgent = agModel.includes("opus") || agModel.includes("fable") || ag.name.includes("reviewer");
-      if (isAdvisorAgent) {
-        nativeAdvisorCalls += 1;
-        if (ag.state === "working") {
-          nativeAdvisorActive = true;
-        }
-        if (agSnap) {
-          nativeAdvisorCost += agSnap.costUsd;
-          nativeAdvisorInTokens += agSnap.usage.input_tokens ?? 0;
-          nativeAdvisorOutTokens += agSnap.usage.output_tokens ?? 0;
-        }
-      } else {
-        if (agSnap) {
-          nativeAstraCost += agSnap.costUsd;
-        }
-        const status: WorkerState["status"] =
-          ag.state === "working"
-            ? ag.tool || agSnap?.activeTool
-              ? "tool"
-              : "thinking"
-            : "done";
-        nativeSubagentWorkers.push({
-          id: ag.name || ag.id.slice(0, 8),
-          swarmId: `subagent:${sess.id}`,
-          source: "subagent",
-          status,
-          model: agModel || "openai/gpt-6.3-astra-fast",
-          tier: agModel.includes("fast") ? "fast" : "standard",
-          tool: ag.tool ?? agSnap?.activeTool ?? undefined,
-          target: agSnap?.activeToolTarget ?? undefined,
-          summary: ag.state === "working" ? ag.tool ?? "working" : "subagent",
-          startedAt: agSnap?.phaseSinceMs ?? nowMs,
-          updatedAt: agSnap?.mtimeMs ?? nowMs,
-          durationMs: null,
-          costUsd: agSnap?.costUsd ?? 0,
-          costEstimated: false,
-          usage: agSnap?.usage,
-        });
-      }
-    }
+    nativeTraces.push(...walkAgents(sess.id, sess.agents, snap?.childSessions ?? [], candidates));
   }
 
   const neonCachePct = neonIn > 0 ? Math.min(100, Math.round((neonCacheRead / neonIn) * 100)) : 0;
@@ -1408,46 +1543,16 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
     neonPhase !== "idle" ? Math.max(0, Math.floor((nowMs - neonPhaseSinceMs) / 1000)) : 0;
 
   // Merge LEAD model/tool spans with MCP spans + live in-flight spans into one streaming feed.
-  const leadTraceItems: Array<TraceItem> = leadSpans
-    .filter((sp) => sp.ts >= store.clearedAtMs)
-    .map((sp) => ({
-      uid: `lead-${sp.id}-${sp.ts}`,
-      ts: sp.ts,
-      layer: "lead",
-      ok: sp.ok,
-      title: sp.title,
-      detail: sp.target,
-      durationMs: sp.durationMs,
-      costUsd: sp.costUsd,
-      estimated: false,
-      raw: { ...sp },
-    }));
-
+  const leadTraceItems = sessionSpans(leadSpans, store.clearedAtMs, "lead");
   const liveTraceItems: Array<TraceItem> = [];
   if (neonPhase === "tool" && neonActiveTools.length > 0) {
-    for (const toolEntry of neonActiveTools) {
-      const liveTitle = toolEntry.target
-        ? `${toolEntry.name} ${toolEntry.target}`
-        : toolEntry.name;
-      liveTraceItems.push({
-        uid: `live-lead-${toolEntry.id}`,
-        ts: nowMs + 3,
-        layer: "lead",
-        ok: true,
-        live: true,
-        title: liveTitle,
-        detail: toolEntry.target || toolEntry.name,
-        durationMs: Math.max(100, nowMs - toolEntry.ts),
-        costUsd: 0,
-        estimated: false,
-        raw: { layer: "lead", live: true, phase: "tool", tool: toolEntry.name, target: toolEntry.target },
-      });
-    }
+    liveTraceItems.push(...liveToolItems(neonActiveTools, nowMs, "lead", "lead", {}));
   } else if (neonPhase !== "idle") {
     liveTraceItems.push({
       uid: `live-lead-${neonPhaseSinceMs}`,
       ts: nowMs + 3,
       layer: "lead",
+      kind: "phase",
       ok: true,
       live: true,
       title: `lead ${neonPhase}`,
@@ -1463,6 +1568,7 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
       uid: `live-jev-${mcp.jevActiveSince}`,
       ts: nowMs + 2,
       layer: "jev",
+      kind: "route",
       ok: true,
       live: true,
       title: cleanJevName(mcp.jevLastSummary || "routing"),
@@ -1478,6 +1584,7 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
       uid: `live-fable-${mcp.fableActiveSince}`,
       ts: nowMs + 1,
       layer: "fable",
+      kind: "advisor",
       ok: true,
       live: true,
       title: `advisor${mcp.fableActiveWorkerId ? ` → ${mcp.fableActiveWorkerId}` : ""} (${mcp.fableActiveEffort})`,
@@ -1488,27 +1595,30 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
       raw: { layer: "fable", live: true, effort: mcp.fableActiveEffort },
     });
   }
-  for (const w of [...mcp.astraWorkers, ...nativeSubagentWorkers]) {
-    if (w.status === "thinking" || w.status === "tool") {
-      liveTraceItems.push({
-        uid: `live-wk-${w.swarmId}-${w.id}`,
-        ts: nowMs,
-        layer: "astra",
-        ok: true,
-        live: true,
-        title: w.tool ? `${w.id}: ${w.tool}${w.target ? ` ${w.target}` : ""}` : `${w.id}: ${w.status}`,
-        detail: w.summary || w.status,
-        durationMs: Math.max(100, nowMs - w.startedAt),
-        costUsd: w.costUsd,
-        estimated: w.costEstimated,
-        raw: { layer: "astra", live: true, worker: w.id, status: w.status, tool: w.tool },
-      });
-    }
+  for (const w of mcp.liveWorkers) {
+    const key = workerKey(w.swarmId, w.id);
+    const raw = { id: w.swarmId, layer: "astra", live: true, worker: w.id, status: w.status, tool: w.tool, target: w.target };
+    liveTraceItems.push({
+      kind: "worker", swarmId: w.swarmId,
+      children: [
+        ...(mcp.workerToolSpans[key] ?? []),
+        ...liveToolItems(w.activeTools ?? [], nowMs, "astra", key, raw),
+      ].sort(byTime),
+      uid: `wk:${w.swarmId}:${w.id}`,
+      ts: nowMs,
+      layer: "astra",
+      ok: true,
+      live: true,
+      title: w.tool ? `${w.id}: ${w.tool}${w.target ? ` ${w.target}` : ""}` : `${w.id}: ${w.status}`,
+      detail: w.summary || w.status,
+      durationMs: Math.max(100, nowMs - w.startedAt),
+      costUsd: w.costUsd,
+      estimated: w.costEstimated,
+      raw,
+    });
   }
 
-  const unifiedTraces = [...mcp.traceItems, ...leadTraceItems, ...liveTraceItems].sort(
-    (a, b) => a.ts - b.ts,
-  );
+  const unifiedTraces = [...mcp.traceItems, ...leadTraceItems, ...nativeTraces, ...liveTraceItems].sort(byTime);
 
   // Fold LEAD model/tool spans directly into the spectrum buckets so CONTEXT FLOW pulses even during LEAD-only work.
   const firstBucketStart = mcp.buckets[0]?.startMs ?? nowMs - 300_000;
