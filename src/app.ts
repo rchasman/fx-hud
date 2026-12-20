@@ -452,6 +452,7 @@ export const createHudAppBundle = (
       }
       if (ch === "c" || ch === "C") {
         store.clearedAtMs = getNow();
+        store.collapsedTraceUids.clear();
         store.traceScrollOffset = 0;
         frame.redraw();
         return true;

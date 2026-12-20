@@ -38,6 +38,8 @@ import {
   IsoParticleSystem,
   renderIsoHierarchyOverlay,
   resolveStageLayout,
+  shortToolName,
+  workerTools,
 } from "../iso-stage.ts";
 import { openPrsForHierarchy, prDisplayState } from "../pr-enrichment.ts";
 import { mixRgb, PixelSurface } from "../pixel-engine.ts";
@@ -239,7 +241,8 @@ const buildWorkerDetail = (worker: WorkerState): DetailPayload => ({
   layer: "astra",
   summaryRows: [
     ["Status", worker.status],
-    ["Tool", worker.tool ? `${worker.tool}${worker.target ? ` (${worker.target})` : ""}` : "-"],
+    ...workerTools(worker).map(({ name, target }): [string, string] => ["Tool", target ? `${name} (${target})` : name]),
+    ["Recent tools", worker.recentTools?.join(", ") || "-"],
     ["Duration", formatDurationMs(worker.durationMs)],
     ["Cost", formatUsd(worker.costUsd, worker.costEstimated)],
     ["Summary", worker.summary || "-"],
@@ -301,14 +304,17 @@ const buildAdvisorDetail = (hud: ComputedHud): DetailPayload => ({
 });
 
 const buildTraceItemDetail = (item: TraceItem): DetailPayload => {
+  const id = "id" in item.raw && typeof item.raw.id === "string" ? item.raw.id : item.uid;
+  const children: [string, string][] = item.children?.length ? [["Children", String(item.children.length)]] : [];
   const rawModel = "model" in item.raw && typeof item.raw.model === "string" ? item.raw.model : "lead";
   return {
     title: item.title,
-    subtitle: `${formatClock(item.ts)} · id ${item.raw.id}`,
+    subtitle: `${formatClock(item.ts)} · id ${id}`,
     layer: item.layer,
     summaryRows: [
       ["Status", item.ok ? "ok" : "error"],
       ["Model", rawModel],
+      ...children,
       ["Duration", formatDurationMs(item.durationMs)],
       ["Cost", formatUsd(item.costUsd, item.estimated)],
       ["Detail", item.detail || "-"],
@@ -608,7 +614,9 @@ const renderSwarmUnits = (
     const detailRoom = Math.max(0, right - rightValW - durationW - detailStart - 1);
     if (detailRoom >= 4) {
       let detailStr = wk.summary || wk.status;
-      if (wk.status === "tool" && wk.tool) {
+      if (wk.status === "tool" && wk.activeTools && wk.activeTools.length > 1) {
+        detailStr = `${wk.activeTools.length} tools: ${wk.activeTools.map(t => t.name).join(", ")}`;
+      } else if (wk.status === "tool" && wk.tool) {
         detailStr = wk.target ? `${wk.tool} ${wk.target}` : wk.tool;
       }
       text(
@@ -718,7 +726,12 @@ const TRACE_RIGHT_RESERVED = TRACE_COST_COL_W + 1 + TRACE_DUR_COL_W + 1;
 
 interface TraceDisplayRow {
   readonly kind: "group" | "item";
-  readonly prefix: "" | "├─" | "└─";
+  readonly uid: string;
+  readonly depth: number;
+  readonly treePrefix: string;
+  readonly collapsible: boolean;
+  readonly collapsed: boolean;
+  readonly childCount: number;
   readonly ts: number;
   readonly layer: "lead" | "jev" | "astra" | "fable";
   readonly ok: boolean;
@@ -731,187 +744,75 @@ interface TraceDisplayRow {
   readonly item: TraceItem | null;
 }
 
-const isLeadToolItem = (item: TraceItem): boolean =>
-  item.layer === "lead" && !item.title.toLowerCase().startsWith("model") && !item.title.toLowerCase().startsWith("lead ");
+const isToolItem = (item: TraceItem): boolean => item.kind === "tool" ||
+  (!item.kind && item.layer === "lead" && !/^(model|lead )/i.test(item.title));
 
-const swarmGroupIdOf = (item: TraceItem): string | null => {
-  if (item.layer !== "astra") {
-    return null;
-  }
-  if ("id" in item.raw && typeof item.raw.id === "string" && item.raw.id.length > 0) {
-    return item.raw.id;
-  }
-  return item.live ? "live-swarm" : null;
+const swarmGroupIdOf = (item: TraceItem): string | undefined => {
+  if (isToolItem(item)) return;
+  if (item.swarmId) return item.swarmId;
+  if (item.layer === "astra" && typeof item.raw.id === "string" &&
+      (!item.kind || item.kind === "worker" || item.kind === "swarm")) return item.raw.id;
 };
 
-/**
- * Organizes newest-first traces into a clean visual hierarchy:
- * - Concurrent LEAD tools (live or finished within 400ms) group under `∥ N parallel` with `├─`/`└─`.
- * - Concurrent SWARM workers sharing a swarm group under `⊞ ∥ N swarm` with `├─`/`└─`.
- * - Single LEAD tool calls attach with `└─` to show child hierarchy beneath model turns.
- */
+const countSpans = (items: readonly TraceItem[]): number =>
+  items.reduce((sum, item) => sum + 1 + countSpans(item.children ?? []), 0);
+
 const buildHierarchicalTraceRows = (
-  newestFirst: ReadonlyArray<TraceItem>,
-): ReadonlyArray<TraceDisplayRow> => {
-  const rows: Array<TraceDisplayRow> = [];
-  let i = 0;
-
-  while (i < newestFirst.length) {
-    const cur = newestFirst[i]!;
-
-    // 1) Parallel LEAD tool batch (2+ live tools or 2+ completed tools finishing together <= 400ms)
-    if (isLeadToolItem(cur)) {
+  newestFirst: readonly TraceItem[],
+  collapsedUids: ReadonlySet<string>,
+): readonly TraceDisplayRow[] => {
+  const rows: TraceDisplayRow[] = [];
+  const visit = (items: readonly TraceItem[], guides: string | null, insideBatch = false): void => {
+    for (let i = 0; i < items.length;) {
+      const item = items[i]!;
+      const tool = isToolItem(item);
+      const swarmId = swarmGroupIdOf(item);
+      const live = Boolean(item.live);
       let end = i + 1;
-      while (end < newestFirst.length) {
-        const next = newestFirst[end]!;
-        if (!isLeadToolItem(next)) {
-          break;
-        }
-        const sameLiveState = Boolean(cur.live) === Boolean(next.live);
-        const closeInTime = Math.abs(cur.ts - next.ts) <= 400;
-        if (sameLiveState && (cur.live || closeInTime)) {
+      if (!insideBatch && (tool || swarmId)) {
+        while (end < items.length) {
+          const next = items[end]!;
+          if (Boolean(next.live) !== live) break;
+          if (tool) {
+            if (!isToolItem(next) || item.layer !== next.layer || (!live && Math.abs(item.ts - next.ts) > 400)) break;
+          } else if (swarmGroupIdOf(next) !== swarmId) break;
           end += 1;
-        } else {
-          break;
         }
       }
-      const batchSize = end - i;
-      if (batchSize >= 2) {
-        const batch = newestFirst.slice(i, end);
-        const maxDur = batch.reduce<number | null>(
-          (acc, it) => (it.durationMs !== null && (acc === null || it.durationMs > acc) ? it.durationMs : acc),
-          null,
-        );
-        const sumCost = batch.reduce((s, it) => s + it.costUsd, 0);
-        const allOk = batch.every((it) => it.ok);
+      const grouped = end > i + 1;
+      const attached = guides === null && !grouped && tool && item.layer === "lead";
+      const last = attached || end === items.length;
+      const parent = attached ? "" : guides;
+      const treePrefix = parent === null ? "" : parent + (last ? "└─" : "├─");
+      const childGuides = parent === null ? "" : parent + (last ? "  " : "│ ");
+      const uid = grouped ? `group:${items[end - 1]!.uid}` : item.uid;
+      const childCount = grouped ? end - i : countSpans(item.children ?? []);
+      const collapsible = childCount > 0;
+      const collapsed = collapsible && collapsedUids.has(uid);
+      const common = { uid, treePrefix, depth: treePrefix.length / 2, childCount, collapsible, collapsed,
+        live, layer: item.layer, ts: item.ts };
+      if (grouped) {
+        const batch = items.slice(i, end);
+        const workerLabel = swarmId?.startsWith("subagent:") ? "subagents" : "swarm";
         rows.push({
-          kind: "group",
-          prefix: "",
-          ts: cur.ts,
-          layer: "lead",
-          ok: allOk,
-          live: Boolean(cur.live),
-          glyph: "∥",
-          title: `${batchSize} parallel tools`,
-          durationMs: maxDur,
-          costUsd: sumCost,
-          estimated: false,
-          item: cur,
+          ...common, kind: "group", glyph: "∥", title: `${childCount} parallel ${tool ? "tools" : workerLabel}`,
+          ok: batch.every(it => it.ok), estimated: batch.some(it => it.estimated), item: null,
+          costUsd: batch.reduce((sum, it) => sum + it.costUsd, 0),
+          durationMs: batch.reduce<number | null>((max, it) =>
+            it.durationMs !== null && (max === null || it.durationMs > max) ? it.durationMs : max, null),
         });
-        batch.forEach((it, idx) => {
-          rows.push({
-            kind: "item",
-            prefix: idx === batch.length - 1 ? "└─" : "├─",
-            ts: it.ts,
-            layer: it.layer,
-            ok: it.ok,
-            live: Boolean(it.live),
-            glyph: traceToolGlyph(it.layer, it.title),
-            title: it.title,
-            durationMs: it.durationMs,
-            costUsd: it.costUsd,
-            estimated: it.estimated,
-            item: it,
-          });
-        });
-        i = end;
-        continue;
-      }
-
-      // Single LEAD tool call nested as child
-      rows.push({
-        kind: "item",
-        prefix: "└─",
-        ts: cur.ts,
-        layer: cur.layer,
-        ok: cur.ok,
-        live: Boolean(cur.live),
-        glyph: traceToolGlyph(cur.layer, cur.title),
-        title: cur.title,
-        durationMs: cur.durationMs,
-        costUsd: cur.costUsd,
-        estimated: cur.estimated,
-        item: cur,
-      });
-      i += 1;
-      continue;
-    }
-
-    // 2) Parallel SWARM workers sharing a swarm dispatch
-    const swId = swarmGroupIdOf(cur);
-    if (swId !== null) {
-      let end = i + 1;
-      while (end < newestFirst.length) {
-        const next = newestFirst[end]!;
-        if (swarmGroupIdOf(next) === swId && Boolean(cur.live) === Boolean(next.live)) {
-          end += 1;
-        } else {
-          break;
-        }
-      }
-      const batchSize = end - i;
-      if (batchSize >= 2) {
-        const batch = newestFirst.slice(i, end);
-        const maxDur = batch.reduce<number | null>(
-          (acc, it) => (it.durationMs !== null && (acc === null || it.durationMs > acc) ? it.durationMs : acc),
-          null,
-        );
-        const sumCost = batch.reduce((s, it) => s + it.costUsd, 0);
-        const allOk = batch.every((it) => it.ok);
-        const anyEst = batch.some((it) => it.estimated);
+        if (!collapsed) visit(batch, childGuides, true);
+      } else {
         rows.push({
-          kind: "group",
-          prefix: "",
-          ts: cur.ts,
-          layer: "astra",
-          ok: allOk,
-          live: Boolean(cur.live),
-          glyph: "∥",
-          title: `${batchSize} parallel swarm`,
-          durationMs: maxDur,
-          costUsd: sumCost,
-          estimated: anyEst,
-          item: cur,
+          ...common, kind: "item", glyph: traceToolGlyph(item.layer, item.title, item.kind), item,
+          title: item.title, ok: item.ok, estimated: item.estimated, costUsd: item.costUsd, durationMs: item.durationMs,
         });
-        batch.forEach((it, idx) => {
-          rows.push({
-            kind: "item",
-            prefix: idx === batch.length - 1 ? "└─" : "├─",
-            ts: it.ts,
-            layer: it.layer,
-            ok: it.ok,
-            live: Boolean(it.live),
-            glyph: traceToolGlyph(it.layer, it.title),
-            title: it.title,
-            durationMs: it.durationMs,
-            costUsd: it.costUsd,
-            estimated: it.estimated,
-            item: it,
-          });
-        });
-        i = end;
-        continue;
+        if (!collapsed && item.children?.length) visit([...item.children].reverse(), childGuides);
       }
+      i = end;
     }
-
-    // 3) Top-level span (LEAD model turn, JEV switch, ADVISOR counsel, single SWARM)
-    rows.push({
-      kind: "item",
-      prefix: "",
-      ts: cur.ts,
-      layer: cur.layer,
-      ok: cur.ok,
-      live: Boolean(cur.live),
-      glyph: traceToolGlyph(cur.layer, cur.title),
-      title: cur.title,
-      durationMs: cur.durationMs,
-      costUsd: cur.costUsd,
-      estimated: cur.estimated,
-      item: cur,
-    });
-    i += 1;
-  }
-
+  };
+  visit(newestFirst, null);
   return rows;
 };
 
@@ -942,6 +843,7 @@ const renderWaterfallText = (
   frame: Frame,
   rect: Rect,
   shown: ReadonlyArray<TraceDisplayRow>,
+  store: HudStore,
   inks: SurfaceInks,
   hits: Array<HitRegion>,
   onInspect: (payload: DetailPayload) => void,
@@ -964,48 +866,41 @@ const renderWaterfallText = (
     const costW = widthOf(costStr);
     const durW = widthOf(durStr);
 
-    let x = left + 2;
-    if (row.prefix.length > 0) {
-      x = text(frame, x, y, row.prefix, inks.panelFaint, rect);
-    } else {
-      const timeLabel = row.live ? "now  " : formatClock(row.ts).slice(3);
-      x = text(frame, left, y, timeLabel, row.live ? inks.panelNeon : inks.panelFaint, rect);
-    }
-    const gap = row.prefix && rect.columns < 52 ? 0 : 1;
-    x = text(frame, x + gap, y, row.glyph, panelLayerInk(inks, row.layer, true), rect);
-
+    const layerInk = panelLayerInk(inks, row.layer, true);
+    const timeLabel = row.live ? "now  " : formatClock(row.ts).slice(3);
+    const guideRoom = Math.max(2, titleEnd - left - 14);
+    const guide = row.treePrefix.slice(-guideRoom);
+    let x = row.depth > 0
+      ? text(frame, left + 1, y, guide, inks.panelFaint, rect)
+      : text(frame, left, y, timeLabel, row.live ? inks.panelNeon : inks.panelFaint, rect);
+    if (row.collapsible) x = text(frame, x + 1, y, row.collapsed ? "▸" : "▾", layerInk, rect);
+    const gap = row.depth && rect.columns < 52 ? 0 : 1;
+    x = text(frame, x + gap, y, row.glyph, layerInk, rect);
+    const toggleEnd = x + 1;
     if (row.kind === "item") {
-      x = text(
-        frame,
-        x + 1,
-        y,
-        row.live ? spin : row.ok ? "✓" : "✕",
-        row.live ? panelLayerInk(inks, row.layer, true) : row.ok ? inks.panelOk : inks.panelErr,
-        rect,
-      );
+      const result = row.ok ? "✓" : "✕";
+      const resultInk = row.ok ? inks.panelOk : inks.panelErr;
+      x = text(frame, x + 1, y, row.live ? spin : result, row.live ? layerInk : resultInk, rect);
     }
-
-    const titleRoom = Math.max(6, titleEnd - (x + 1));
-    const titleInk =
-      row.kind === "group"
-        ? panelLayerInk(inks, row.layer, true)
-        : row.live
-          ? inks.panelBold
-          : inks.panelSecondary;
-    text(frame, x + 1, y, truncate(row.title, titleRoom), titleInk, rect);
+    const suffix = row.collapsed ? ` (${row.childCount})` : "";
+    const titleRoom = Math.max(0, titleEnd - x - 1 - widthOf(suffix));
+    const itemInk = row.live ? inks.panelBold : inks.panelSecondary;
+    text(frame, x + 1, y, truncate(row.title, titleRoom) + suffix, row.kind === "group" ? layerInk : itemInk, rect);
 
     text(frame, durRightEdge - durW, y, durStr, row.live ? inks.panelSecondary : inks.panelMuted, rect);
     text(frame, right - costW, y, costStr, inks.panelSecondary, rect);
 
-    if (row.item) {
-      const clicked = row.item;
-      hits.push({
-        x: rect.x,
-        y,
-        width: rect.columns,
-        height: 1,
-        onClick: () => onInspect(buildTraceItemDetail(clicked)),
-      });
+    const detailStart = row.collapsible ? toggleEnd : rect.x;
+    if (row.collapsible) {
+      hits.push({ x: rect.x, y, width: toggleEnd - rect.x, height: 1, onClick: () => {
+        if (row.collapsed) store.collapsedTraceUids.delete(row.uid);
+        else store.collapsedTraceUids.add(row.uid);
+      } });
+    }
+    const clicked = row.item;
+    if (clicked) {
+      hits.push({ x: detailStart, y, width: rect.x + rect.columns - detailStart, height: 1,
+        onClick: () => onInspect(buildTraceItemDetail(clicked)) });
     }
   }
 };
@@ -1314,7 +1209,10 @@ const renderWorkerChips = (
     const remaining = workers.length - index - 1;
     const reserve = remaining ? gap + widthOf(`+${remaining}`) : 0;
     const { glyph, ink } = workerStatus(wk, inks, "●");
-    const label = `${glyph} ${wk.id}`;
+    const base = `${glyph} ${wk.id}`;
+    const toolLabel = wk.status === "tool" && wk.tool ? `${base}:${shortToolName(wk.tool)}` : base;
+    const restWidth = workers.slice(index + 1).reduce((sum, w) => sum + widthOf(w.id) + 2 + gap, 0);
+    const label = x + widthOf(toolLabel) + restWidth <= right ? toolLabel : base;
     const width = widthOf(label);
     if (x + width + reserve > right) {
       text(frame, x, rect.y, `+${remaining + 1}`, inks.panelMuted, rect);
@@ -1356,12 +1254,12 @@ const renderUnifiedLivePanel = (
   let status = `${hud.mcp.bucketWindowLabel} spectrum`;
   let statusInk = inks.panelSecondary;
   if (mode === "traces") {
-    const rows = buildHierarchicalTraceRows([...hud.unifiedTraces].reverse());
+    const rows = buildHierarchicalTraceRows([...hud.unifiedTraces].reverse(), store.collapsedTraceUids);
     const maxOffset = Math.max(0, rows.length - traceRect.rows);
     const offset = Math.max(0, Math.min(store.traceScrollOffset, maxOffset));
     store.traceScrollOffset = offset;
     shown = rows.slice(offset, offset + traceRect.rows);
-    const count = hud.unifiedTraces.length;
+    const count = countSpans(hud.unifiedTraces);
     status = String(count);
     if (offset > 0) {
       status = `↑ +${offset} · ${count}`;
@@ -1406,7 +1304,7 @@ const renderUnifiedLivePanel = (
   }
   if (mode === "traces") {
     if (hasChips) renderWorkerChips(frame, body, hud.workers, inks, hits, onInspect);
-    renderWaterfallText(frame, traceRect, shown, inks, hits, onInspect, spin);
+    renderWaterfallText(frame, traceRect, shown, store, inks, hits, onInspect, spin);
   } else if (mode === "swarm") {
     renderSwarmUnits(frame, rect, hud, inks, hits, onInspect, spin, true);
   } else {
