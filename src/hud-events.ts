@@ -130,6 +130,24 @@ const RATES: Readonly<Record<string, ModelRates>> = {
     cacheReadPerM: 0.2,
     cacheWritePerM: 10.0,
   },
+  "anthropic/claude-sonnet-5.6": {
+    inputPerM: 2.0,
+    outputPerM: 10.0,
+    cacheReadPerM: 0.1,
+    cacheWritePerM: 2.5,
+  },
+  "anthropic/claude-opus-5.6": {
+    inputPerM: 4.0,
+    outputPerM: 20.0,
+    cacheReadPerM: 0.2,
+    cacheWritePerM: 5.0,
+  },
+  "claude-opus-5-6": {
+    inputPerM: 4.0,
+    outputPerM: 20.0,
+    cacheReadPerM: 0.2,
+    cacheWritePerM: 5.0,
+  },
   "anthropic/claude-opus-5.5": {
     inputPerM: 4.0,
     outputPerM: 20.0,

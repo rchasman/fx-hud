@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { setCell, type Frame, type Rect, text, truncate, widthOf } from "tui";
-import { cleanJevName, effortCount, formatDurationMs, formatTokens, formatUsd, inReturnWindow, shortModelName } from "./data.ts";
+import { DEFAULT_ADVISOR_MODEL, cleanJevName, effortCount, formatDurationMs, formatTokens, formatUsd, inReturnWindow, shortModelName } from "./data.ts";
 import { mixRgb, type PixelClip, type PixelSurface } from "./pixel-engine.ts";
 import { areChangesRelevant, openPrsForHierarchy, prDisplayState, prLifecycleState } from "./pr-enrichment.ts";
 import { layerColor, PALETTE, type SurfaceInks } from "./theme.ts";
@@ -2168,7 +2168,7 @@ export const drawIsoHierarchyPixels = (
     hoverTip = placeTip(
       advisorCell.cellX,
       advisorCell.cellY,
-      `ADVISOR · fable-5.2`,
+      `ADVISOR · ${shortModelName(DEFAULT_ADVISOR_MODEL)}`,
       `effort ${eff} · speed standard (${formatDurationMs(hud.mcp.fableLastMs)})`,
       `ctx ${formatTokens(hud.mcp.fableInTokens)}/1M (${advCtxPct}%) · out ${formatTokens(hud.mcp.fableOutTokens)}`,
       `calls ×${hud.mcp.fableCalls} · ${formatUsd(hud.fableCost)}`,
