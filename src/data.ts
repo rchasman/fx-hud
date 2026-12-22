@@ -33,6 +33,8 @@ import type {
 
 const SESSIONS_V2_DIR = join(homedir(), ".fx", "sessions", "v2");
 const NEON_CONTEXT_WINDOW = 1_000_000;
+const DEFAULT_LEAD_MODEL = "anthropic/claude-sonnet-5.6";
+export const DEFAULT_ADVISOR_MODEL = "claude-opus-5-6";
 const HYDRATE_MAX_BYTES = 262_144;
 const MAX_STORED_EVENTS = 5_000;
 const BUCKET_COUNT = 48;
@@ -229,7 +231,7 @@ export const parseLiveSessions = (raw: unknown): ReadonlyArray<LiveFxSession> =>
       id: item.id,
       title: isString(item.title) && item.title.trim().length > 0 ? item.title.trim() : item.id,
       workspaceRoot: isString(item.workspace_root) ? item.workspace_root : "",
-      model: isString(item.saved_model) ? item.saved_model : "google/gemini-4-neon",
+      model: isString(item.saved_model) ? item.saved_model : DEFAULT_LEAD_MODEL,
       state: isString(item.state) ? item.state : "idle",
       pid: isNumber(item.pid) ? item.pid : null,
       createdAtMs: isNumber(item.created_at_ms) ? item.created_at_ms : 0,
@@ -1282,7 +1284,7 @@ export const computeHud = (store: HudStore, nowMs: number): ComputedHud => {
   let neonThink = 0;
   let nativeAstraCost = 0;
   let nativeAdvisorCost = 0;
-  let neonModel = activeSession?.model || "google/gemini-4-neon";
+  let neonModel = activeSession?.model || DEFAULT_LEAD_MODEL;
   let neonFastMode = neonModel === "google/gemini-4-neon";
   let neonEffort = "auto";
   let neonPhase: NeonPhase = "idle";
@@ -1767,6 +1769,12 @@ export const shortModelName = (model: string): string => {
   }
   if (model.includes("claude-fable")) {
     return "fable-5.2";
+  }
+  if (model.includes("claude-sonnet-5.6")) {
+    return "sonnet-5.6";
+  }
+  if (model.includes("claude-opus-5.6") || model.includes("claude-opus-5-6")) {
+    return "opus-5.6";
   }
   if (model.includes("claude-opus-5.5")) {
     return "opus-5.5";

@@ -26,6 +26,7 @@ import {
   formatUsd,
   parseFableSegments,
   shortModelName,
+  DEFAULT_ADVISOR_MODEL,
   tierBadge,
   toolGlyph,
 } from "../data.ts";
@@ -274,7 +275,7 @@ const buildRouteDetail = (hud: ComputedHud): DetailPayload => ({
 
 const buildAdvisorDetail = (hud: ComputedHud): DetailPayload => ({
   title: `Advisor (${hud.mcp.fableLastEffort})`,
-  subtitle: `Claude Fable 5.2 · ${hud.mcp.fableCalls} call${hud.mcp.fableCalls === 1 ? "" : "s"}`,
+  subtitle: `${shortModelName(DEFAULT_ADVISOR_MODEL)} · ${hud.mcp.fableCalls} call${hud.mcp.fableCalls === 1 ? "" : "s"}`,
   layer: "fable",
   summaryRows: [
     ["State", hud.fableActive ? `thinking (${hud.fableElapsedSec}s)` : "standby"],
@@ -695,7 +696,7 @@ const renderAdvisorCore = (
       ? "thinking"
       : hud.mcp.fableInTokens > 0
         ? `ctx ${formatTokens(hud.mcp.fableInTokens)} → out ${formatTokens(hud.mcp.fableOutTokens)}`
-        : "fable-5.2 · idle";
+        : `${shortModelName(DEFAULT_ADVISOR_MODEL)} · idle`;
     text(frame, left, topY + 2, truncate(flowLine, Math.max(6, right - left)), inks.panelFaint, rect);
   }
 
