@@ -87,7 +87,19 @@ export interface CliOptions {
   readonly fps?: number;
 }
 
+export interface ChildSessionLink {
+  readonly childId: string;
+  readonly name: string;
+  readonly profile?: string;
+  readonly workId?: string;
+  readonly spawnedAt: number;
+  readonly finishedAt?: number;
+  readonly outcome?: string;
+}
+
 export interface LiveSubagent {
+  readonly address?: string;
+  readonly agents?: ReadonlyArray<LiveSubagent>;
   readonly id: string;
   readonly name: string;
   readonly model: string;
@@ -108,6 +120,8 @@ export interface LiveFxSession {
 }
 
 export interface LeadSpanRecord {
+  readonly turn?: number;
+  readonly toolName?: string;
   readonly id: string;
   readonly ts: number;
   readonly kind: "model" | "tool";
@@ -121,6 +135,7 @@ export interface LeadSpanRecord {
 }
 
 export interface SessionLogSnapshot {
+  readonly childSessions?: ReadonlyArray<ChildSessionLink>;
   readonly mtimeMs: number;
   readonly size: number;
   readonly model: string;
@@ -146,6 +161,9 @@ export interface SessionLogSnapshot {
 }
 
 export interface WorkerState {
+  readonly activeTools?: ReadonlyArray<ActiveToolInfo>;
+  readonly recentTools?: ReadonlyArray<string>;
+  readonly sessionId?: string;
   readonly id: string;
   readonly swarmId: string;
   readonly source: "mcp" | "subagent";
@@ -163,7 +181,12 @@ export interface WorkerState {
   readonly usage?: TokenUsage;
 }
 
+export type TraceKind = "model" | "tool" | "swarm" | "worker" | "subagent" | "phase" | "route" | "advisor";
+
 export interface TraceItem {
+  readonly kind?: TraceKind;
+  readonly swarmId?: string;
+  readonly children?: ReadonlyArray<TraceItem>;
   readonly uid: string;
   readonly ts: number;
   readonly layer: "lead" | HudLayer;
@@ -225,6 +248,7 @@ export interface ScopedMcpState {
   readonly astraSwarmStartedAt: number | null;
   readonly astraLastWallMs: number | null;
   readonly astraWorkers: ReadonlyArray<WorkerState>;
+  readonly liveWorkers: ReadonlyArray<WorkerState>;
   readonly astraRuns: number;
   readonly astraCostUsd: number;
   readonly astraCostEstimated: boolean;
@@ -246,6 +270,7 @@ export interface ScopedMcpState {
   readonly fableLastMs: number | null;
   readonly fableDoneAt: number;
 
+  readonly workerToolSpans: Readonly<Record<string, ReadonlyArray<TraceItem>>>;
   readonly traceItems: ReadonlyArray<TraceItem>;
   readonly buckets: ReadonlyArray<TelemetryBucket>;
   readonly bucketWindowLabel: string;
@@ -262,6 +287,7 @@ export interface HudStore {
   showTraces: boolean | null;
   panelMode: MonitorPanelMode;
   compactFocus: "lead" | HudLayer | null;
+  collapsedTraceUids: Set<string>;
   traceScrollOffset: number;
   frozen: boolean;
   helpOpen: boolean;

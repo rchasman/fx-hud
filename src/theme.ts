@@ -1,5 +1,6 @@
 import { defaultTheme, type Frame, type StyleInput, type Theme } from "tui";
 import type { HudLayer } from "./hud-events.ts";
+import type { TraceKind } from "./types.ts";
 
 export interface PaletteHex {
   readonly ground: number;
@@ -92,30 +93,32 @@ export const layerGlyph = (layer: "lead" | HudLayer): string => {
  * Unique 1-cell Pilot-TUI-style geometric Unicode glyph per tool/span type for TRACES.
  * Zero emojis; every glyph is 1 monospace cell wide.
  */
-export const traceToolGlyph = (layer: "lead" | HudLayer, title: string): string => {
-  if (layer === "jev") {
+export const traceToolGlyph = (layer: "lead" | HudLayer, title: string, kind?: TraceKind): string => {
+  if (layer === "jev" || kind === "route") {
     return "⟐";
   }
-  if (layer === "fable") {
+  if (kind === "worker" || kind === "swarm" || kind === "subagent") {
+    return layer === "fable" ? "◉" : "⊞";
+  }
+  if (kind === "advisor") {
     return "◉";
   }
+  if (kind === "model") {
+    return layer === "lead" ? "◆" : "◎";
+  }
   const lower = title.toLowerCase();
-  if (layer === "astra") {
-    if (lower.includes("shell") || lower.includes("bash")) {
-      return "▸";
+  if (kind !== "tool") {
+    if (layer === "fable") {
+      return "◉";
     }
-    if (lower.includes("edit") || lower.includes("write")) {
-      return "✎";
+    if (layer === "astra") {
+      return "⊞";
     }
-    if (lower.includes("read")) {
-      return "◫";
+    if (lower.startsWith("model") || lower.startsWith("lead ")) {
+      return "◆";
     }
-    return "⊞";
   }
-  if (lower.startsWith("model") || lower.startsWith("lead ")) {
-    return "◆";
-  }
-  if (lower.startsWith("shell") || lower.startsWith("bash")) {
+  if (lower.startsWith("shell") || lower.startsWith("bash") || lower.startsWith("verify")) {
     return "▸";
   }
   if (lower.startsWith("read_file") || lower.startsWith("read_tool")) {

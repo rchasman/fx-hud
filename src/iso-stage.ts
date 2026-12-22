@@ -4,7 +4,7 @@ import { DEFAULT_ADVISOR_MODEL, cleanJevName, effortCount, formatDurationMs, for
 import { mixRgb, type PixelClip, type PixelSurface } from "./pixel-engine.ts";
 import { areChangesRelevant, openPrsForHierarchy, prDisplayState, prLifecycleState } from "./pr-enrichment.ts";
 import { layerColor, PALETTE, type SurfaceInks } from "./theme.ts";
-import type { ComputedHud, HitRegion, PrItem, WorkerState } from "./types.ts";
+import type { ActiveToolInfo, ComputedHud, HitRegion, PrItem, TraceItem, WorkerState } from "./types.ts";
 
 const WHITE = 0xffffff;
 const BRAILLE_BITS = [0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80];
@@ -835,10 +835,16 @@ const capCell = (cap: Point, clip: PixelClip, placed: readonly NoduleSlot<FileNo
 
 export const artifactTraces = (hud: ComputedHud, path: string) => {
   const name = basename(path);
-  return hud.unifiedTraces.filter(trace => {
-    const target = "target" in trace.raw ? trace.raw.target : "";
-    return `${trace.title} ${trace.detail} ${target}`.includes(name);
-  });
+  const matches: TraceItem[] = [];
+  const visit = (traces: readonly TraceItem[]): void => {
+    for (const trace of traces) {
+      const target = "target" in trace.raw ? trace.raw.target : "";
+      if (`${trace.title} ${trace.detail} ${target}`.includes(name)) matches.push(trace);
+      if (trace.children) visit(trace.children);
+    }
+  };
+  visit(hud.unifiedTraces);
+  return matches.sort((a, b) => a.ts - b.ts);
 };
 
 const artifactSource = (hud: ComputedHud, path: string) => {
@@ -848,7 +854,27 @@ const artifactSource = (hud: ComputedHud, path: string) => {
   return [...new Set([...spans, ...workers])].join(" · ") || "system change";
 };
 
+export interface WorkerToolSatAnchor {
+  readonly worker: WorkerState;
+  readonly tool: ActiveToolInfo;
+  readonly cellX: number;
+  readonly cellY: number;
+  readonly labelX: number;
+  readonly labelY: number;
+  readonly label: string;
+  readonly detail: string;
+}
+
+export const shortToolName = (name: string) => truncate(name.replace(/_files?$/, ""), 7);
+
+export const workerTools = (worker: WorkerState): readonly ActiveToolInfo[] => {
+  if (worker.activeTools?.length) return worker.activeTools;
+  if (!worker.tool) return [];
+  return [{ id: worker.tool, name: worker.tool, target: worker.target ?? "", ts: worker.updatedAt }];
+};
+
 export interface IsoStageAnchors {
+  readonly workerToolSats: ReadonlyArray<WorkerToolSatAnchor>;
   readonly hierarchicalChanges: boolean;
   readonly prNodules: ReadonlyArray<PrNoduleAnchor>;
   readonly prLabel?: { readonly cellX: number; readonly cellY: number };
@@ -1524,7 +1550,7 @@ export const drawIsoHierarchyPixels = (
         );
       });
 
-      const labelShort = truncate(toolEntry.name.replace(/_file$|_files$/, ""), 7);
+      const labelShort = shortToolName(toolEntry.name);
       const detailShort = toolEntry.target ? truncate(toolEntry.target, 16) : "";
       const satLabelCell = toScreenCell(projectPx(cam, cx, cy, restingZ - baseRadius - 1.6));
       toolSatAnchors.push({
@@ -1641,6 +1667,12 @@ export const drawIsoHierarchyPixels = (
 
   // 5. TIER 3 LEFT: SWARM Fleet of Individual Fanned Sculptural 3D Agents (participating only)
   const workerAnchors: Array<WorkerAnchor> = [];
+  const workerToolSats: WorkerToolSatAnchor[] = [];
+  const workerLinks: Array<{
+    readonly id: string;
+    readonly crown: readonly [number, number, number];
+    readonly orb: readonly [number, number, number];
+  }> = [];
   let hoveredWorkerInfo: {
     readonly worker: WorkerState;
     readonly cellX: number;
@@ -1718,6 +1750,31 @@ export const drawIsoHierarchyPixels = (
       const wkCacheFrac = inTok > 0 ? Math.min(0.55, (cacheTok / inTok) * 0.55) : 0.22;
       const baseTall = totalTall * wkCacheFrac;
       const topTall = Math.max(1.2, totalTall - baseTall);
+      const height = baseTall + topTall;
+      const wkTools = wk.status === "tool" ? workerTools(wk).slice(0, 3) : [];
+      const crownZ = stackBaseZ + height;
+      const crown: readonly [number, number, number] = [slot.wx, slot.wy, crownZ];
+      const multiple = wkTools.length > 1;
+      const orbR = multiple ? 0.72 : 0.92;
+      for (const [tIdx, tool] of wkTools.entries()) {
+        const spread = (tIdx - (wkTools.length - 1) / 2) * 1.35;
+        const stagger = tIdx % 2 === 0 ? -0.45 : 0.45;
+        const wx = slot.wx + spread;
+        const wy = slot.wy + (multiple ? stagger : 0);
+        const orb: readonly [number, number, number] = [wx, wy, Math.min(11.6, crownZ + 1.8)];
+        const id = `${wk.swarmId}:${wk.id}:${tool.id}`;
+        const satPop = Math.min(1, particleSystem.popScale(`wk:tool:${id}`, timeMs, reducedMotion));
+        const spinA = reducedMotion ? 0.35 : timeMs / 520 + tIdx;
+        motionOverlayPasses.push(() => {
+          drawGlowingArc(cam, crown, orb, 0.45, PALETTE.astra, true);
+          drawBrailleDodecahedron(overlay, cam, ...orb, orbR * satPop * retractScale, spinA, PALETTE.astra);
+        });
+        const cell = toScreenCell(projectPx(cam, ...orb));
+        const label = toScreenCell(projectPx(cam, wx, wy, Math.min(11.6, stackBaseZ + baseHeight - breathOffset + 4)));
+        workerToolSats.push({ worker: wk, tool, ...cell, labelX: label.cellX, labelY: label.cellY,
+          label: shortToolName(tool.name), detail: tool.target });
+        workerLinks.push({ id, crown, orb });
+      }
 
       queue(slot.wx, slot.wy, () => {
         if (isSubagent) {
@@ -1780,11 +1837,10 @@ export const drawIsoHierarchyPixels = (
           pulse,
         );
         const pillarHue = activeLit ? mixRgb(statusHue, WHITE, 0.28) : 0x677c97;
-        const height = baseTall + topTall;
         outlineSolidBox(overlay, cam, slot.wx, slot.wy, slot.side, stackBaseZ, height, pillarHue);
         const notch = boxCorners(cam, slot.wx, slot.wy, slot.side, stackBaseZ + baseTall, 0);
         edge(overlay, notch.top[notch.left]!, notch.top[notch.front]!, PALETTE.ok, 4);
-        if (isLive || wk.status === "done" || wk.status === "error") {
+        if (!wkTools.length) {
           const beacon = projectPx(cam, slot.wx, slot.wy, stackBaseZ + height + 1.9);
           overlay.dotFromPx(beacon.px, beacon.py, statusHue, 5);
           if (isLive) overlay.dotFromPx(beacon.px, beacon.py - 0.5, WHITE, 5);
@@ -1937,6 +1993,10 @@ export const drawIsoHierarchyPixels = (
       );
     }
 
+    for (const { id, crown, orb } of workerLinks) {
+      particleSystem.emitDot(`wk-sat-out-${id}`, 400, timeMs, crown, orb, 0.45, 540, PALETTE.astra);
+      particleSystem.emitDot(`wk-sat-ret-${id}`, 520, timeMs, orb, crown, 0.6, 620, PALETTE.ok);
+    }
     for (const [i, entry] of slots.entries()) {
       const isLive = entry.worker.status === "thinking" || entry.worker.status === "tool";
       if (!isLive) {
@@ -2110,6 +2170,7 @@ export const drawIsoHierarchyPixels = (
     return { x, y, width: tipW, title, line1, line2, line3, accent };
   };
 
+  const hoveredWorkerSat = nearestAnchor(pointer, workerToolSats);
   const hoveredSat = nearestAnchor(pointer, toolSatAnchors);
   const tool = hoveredSat && activeList[toolSatAnchors.indexOf(hoveredSat)];
   if (hoveredPr) {
@@ -2118,6 +2179,10 @@ export const drawIsoHierarchyPixels = (
     hoverTip = placeTip(hoveredFile.cellX, hoveredFile.cellY, `CHANGE · ${hoveredFile.name}`,
       `path ${hoveredFile.path}`, `by ${hoveredFile.touchedBy}${openPrs[0] ? ` · PR #${openPrs[0].number}` : ""}`,
       `artifact ${fileNodules.indexOf(hoveredFile) + 1}/${hud.modifiedFiles.length} · click to inspect`, "change");
+  } else if (hoveredWorkerSat) {
+    const { cellX, cellY, worker, tool, detail } = hoveredWorkerSat;
+    hoverTip = placeTip(cellX, cellY, `${worker.id} · ${tool.name}`, `target ${detail || "-"}`,
+      `${worker.source === "subagent" ? "subagent" : "swarm"} · ${worker.tier}`, "click to inspect worker", "astra");
   } else if (hoveredSat && tool) {
     hoverTip = placeTip(hoveredSat.cellX, hoveredSat.cellY, `TOOL · ${tool.name}`,
       `target ${tool.target || "-"}`, `phase LEAD active (${hud.neonElapsedSec}s)`,
@@ -2330,7 +2395,9 @@ export const drawIsoHierarchyPixels = (
 
     // 5) Individual SWARM agent tags tucked cleanly beside/below each base pad (avoiding bright adjacent crowns)
     for (const wa of workerAnchors) {
-      const tagStr = `${truncate(wa.worker.id, 7)}${wa.worker.source === "subagent" ? " SUB" : ""}`;
+      const baseTag = `${truncate(wa.worker.id, 7)}${wa.worker.source === "subagent" ? " SUB" : ""}`;
+      const tagStr = wa.worker.status === "tool" && wa.worker.tool
+        ? `${baseTag} · ${shortToolName(wa.worker.tool)}` : baseTag;
       const tagW = surface.measurePixelText(tagStr, 1);
       let px = wa.labelX - Math.floor(tagW / 2);
       const py = wa.labelY * 2 + 2;
@@ -2352,6 +2419,7 @@ export const drawIsoHierarchyPixels = (
     advisor: advisorCell,
     horizon80: horizonAnchor,
     toolSats: toolSatAnchors,
+    workerToolSats,
     fileNodules,
     prNodules,
     hierarchicalChanges,
@@ -2395,18 +2463,25 @@ export const renderIsoHierarchyOverlay = (
   onInspectPr?: (pr: PrItem) => void,
 ): void => {
   const registerObjects = () => {
+    const clippedHit = (cellX: number, cellY: number, onClick: () => void) => {
+      const x = Math.max(rect.x, cellX - 2);
+      const y = Math.max(rect.y, cellY - 1);
+      const width = Math.min(rect.x + rect.columns, cellX + 3) - x;
+      const height = Math.min(rect.y + rect.rows, cellY + 2) - y;
+      return { x, y, width, height, onClick };
+    };
+    const visible = (hit: HitRegion) => hit.width > 0 && hit.height > 0;
     for (const sat of anchors.toolSats) {
-      hits.push({ x: sat.cellX - 2, y: sat.cellY - 1, width: 5, height: 3, onClick: () => onInspectLayer("lead") });
+      const hit = clippedHit(sat.cellX, sat.cellY, () => onInspectLayer("lead"));
+      if (visible(hit)) hits.push(hit);
     }
     const nodules = [
+      ...(onInspectWorker ? anchors.workerToolSats.map(s => ({ ...s, onClick: () => onInspectWorker(s.worker) })) : []),
       ...(onInspectPr ? anchors.prNodules.map(n => ({ ...n, onClick: () => onInspectPr(n.pr) })) : []),
       ...(onInspectFile ? anchors.fileNodules.map(n => ({ ...n, onClick: () => onInspectFile(n.path, n.touchedBy) })) : []),
     ];
-    const regions = nodules.map(nodule => ({
-      x: nodule.cellX - 2, y: nodule.cellY - 1, width: 5, height: 3,
-      onClick: nodule.onClick,
-    }));
-    hits.push(...regions);
+    const regions = nodules.map(n => clippedHit(n.cellX, n.cellY, n.onClick));
+    hits.push(...regions.filter(visible));
     // The app resolves the last matching rectangle. Give shared cells to the nearest cap.
     for (const [i, region] of regions.entries()) {
       for (let x = region.x; x < region.x + region.width; x += 1) {
@@ -2660,6 +2735,11 @@ export const renderIsoHierarchyOverlay = (
       counselRows,
     );
   place("LEAD", anchors.lead.cellX + 7, anchors.lead.cellY, leadInk, () => onInspectLayer("lead"), 20, counselRows);
+
+  for (const sat of anchors.workerToolSats) {
+    place(sat.label, sat.labelX, sat.labelY, astraInk,
+      onInspectWorker ? () => onInspectWorker(sat.worker) : undefined, 8, [0, -1, 1, -2, 2]);
+  }
 
   const addZone = (
     pt: { readonly cellX: number; readonly cellY: number },

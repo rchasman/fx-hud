@@ -6,11 +6,12 @@ import test from "node:test";
 import { createTestApp } from "tui";
 import { createAgent } from "tui/agent";
 import { createHudAppBundle } from "../src/app.ts";
-import { computeHud, createInitialStore, ingestNewEvents, readSessionLog } from "../src/data.ts";
+import { computeHud, createInitialStore, ingestNewEvents, pushEventToStore, readSessionLog } from "../src/data.ts";
 import { areChangesRelevant, enrichPrCandidates, openPrsForHierarchy, parseGhPrJson, prLifecycleState } from "../src/pr-enrichment.ts";
-import { seedDemoStore } from "../src/demo.ts";
+import type { HudEvent } from "../src/hud-events.ts";
+import { seedDemoStore, stepDemoStore } from "../src/demo.ts";
 import { PixelSurface } from "../src/pixel-engine.ts";
-import { BrailleOverlay, drawIsoHierarchyPixels, IsoParticleSystem, prHue } from "../src/iso-stage.ts";
+import { artifactTraces, BrailleOverlay, drawIsoHierarchyPixels, IsoParticleSystem, prHue } from "../src/iso-stage.ts";
 import { classifyLayout } from "../src/layout.ts";
 import { PALETTE } from "../src/theme.ts";
 import type { CliOptions, ComputedHud, PrCiSummary, PrItem } from "../src/types.ts";
@@ -295,6 +296,9 @@ test("scrollable live TRACES in Monitor, detail drawer copy, and parallel tool d
   assert.ok(traceRowY >= 0);
   app.click(12, traceRowY);
   assert.ok(store.detail !== null, "expected detail drawer to open");
+  const liveEdit = computeHud(store, FIXED_NOW).unifiedTraces.find(t => t.live && t.title.startsWith("edit_file"));
+  assert.ok(liveEdit);
+  assert.ok(store.detail.subtitle.endsWith(`id ${liveEdit.uid}`));
   app.press("y");
   const copied = app.copied();
   assert.equal(copied.length, 1);
@@ -1228,6 +1232,7 @@ test("finished MCP swarm workers retract after linger while open idle subagents 
 
   // At +5s: both finished MCP workers + open idle subagent are visible
   const hud5s = computeHud(store, t0 + 6_200);
+  assert.equal(hud5s.unifiedTraces.find(t => t.kind === "swarm")?.uid, "swarm:sw-1");
   assert.deepEqual(
     hud5s.workers.map((w) => w.id).sort(),
     ["scout", "w-err", "w-ok"],
@@ -1328,4 +1333,291 @@ test("snapshot output is deterministic across runs at a fixed clock", () => {
   };
 
   assert.equal(renderOnce(), renderOnce());
+});
+
+const swarmTraceApp = () => {
+  const store = createInitialStore(baseOpts());
+  const event: Pick<HudEvent, "id" | "layer" | "ts"> = { id: "batch", layer: "astra", ts: FIXED_NOW - 5_000 };
+  store.allEvents = [
+    { ...event, event: "start", summary: "alpha,beta" },
+    { ...event, event: "tool_start", worker_id: "alpha", ts: FIXED_NOW - 4_000, tool: "shell", target: "lint" },
+    { ...event, event: "tool_start", worker_id: "beta", ts: FIXED_NOW - 3_000, tool: "verify", target: "lint" },
+    { ...event, event: "tool_end", worker_id: "beta", ts: FIXED_NOW - 2_000, tool: "verify", ok: true },
+    { ...event, event: "tool_start", worker_id: "beta", ts: FIXED_NOW - 2_000, tool: "read_file", target: "done.ts" },
+    { ...event, event: "tool_end", worker_id: "beta", ts: FIXED_NOW - 1_000, tool: "read_file" },
+    { ...event, event: "tool_start", worker_id: "beta", ts: FIXED_NOW - 800, tool: "grep_files", target: "live.ts" },
+    { ...event, event: "tool_start", worker_id: "beta", ts: FIXED_NOW - 500, tool: "edit_file", target: "next.ts" },
+  ];
+  const bundle = createHudAppBundle(store, baseOpts(), { now: () => FIXED_NOW });
+  const app = createTestApp({ ...bundle.options, columns: 56, rows: 62 });
+  app.settle();
+  return { store, app };
+};
+
+test("swarm waterfall nests live and completed worker tools", () => {
+  const { store, app } = swarmTraceApp();
+  const beta = computeHud(store, FIXED_NOW).unifiedTraces.find(t => t.title.startsWith("beta:"));
+  assert.deepEqual(beta?.children?.map(t => [t.title, Boolean(t.live), t.durationMs]), [
+    ["verify lint", false, 1000], ["read_file done.ts", false, 1000],
+    ["grep_files live.ts", true, 800], ["edit_file next.ts", true, 500],
+  ]);
+  const screen = app.screen().join("\n");
+  assert.match(screen, /∥ 2 parallel swarm/);
+  assert.match(screen, /│ ├─.*∥ 2 parallel tools/);
+  assert.match(screen, /│ │ ├─.*edit_file next.ts/);
+  assert.match(screen, /│ │ └─.*grep_files live.ts/);
+  assert.match(screen, /│ ├─.*read_file done.ts/);
+  assert.match(screen, /│ └─.*verify lint/);
+  assert.match(screen, /  └─.*shell lint/);
+  assert.match(screen, /● live · 7/);
+});
+
+test("trace disclosure hides descendants, preserves title and leaf inspection, and clears with traces", () => {
+  const { app, store } = swarmTraceApp();
+  const toggle = (title: string, marker: string) => {
+    const row = app.find(title);
+    assert.ok(row);
+    const x = app.screen()[row.y]!.indexOf(marker);
+    assert.ok(x >= 0);
+    app.click(x, row.y);
+  };
+  toggle("beta: ", "▾");
+  assert.equal(app.find("done.ts"), null);
+  assert.match(app.screen().join("\n"), /▸ .*beta:.*\(4\)/);
+  assert.equal(store.detail, null);
+  toggle("parallel swarm", "▾");
+  assert.equal(app.find("alpha: "), null);
+  toggle("parallel swarm", "▸");
+  assert.equal(app.find("done.ts"), null);
+  toggle("beta: ", "▸");
+  const title = app.find("beta: ");
+  assert.ok(title);
+  app.click(title.x, title.y);
+  const detail = () => store.detail;
+  assert.ok(detail()?.summaryRows.some(([k, v]) => k === "Children" && v === "4"));
+  app.press("escape");
+  const leaf = app.find("done.ts");
+  assert.ok(leaf);
+  app.click(2, leaf.y);
+  assert.equal(detail()?.title, "read_file done.ts");
+  app.press("escape");
+  toggle("parallel tools", "▾");
+  assert.equal(app.find("live.ts"), null);
+  assert.equal(store.collapsedTraceUids.size, 1);
+  app.press("c");
+  assert.equal(store.collapsedTraceUids.size, 0);
+});
+
+test("worker chips, inspector and SWARM table show concurrent and recent tools", () => {
+  const { app, store } = swarmTraceApp();
+  const chip = app.find("beta:edit");
+  assert.ok(chip);
+  app.click(chip.x, chip.y);
+  assert.equal(store.detail?.title, "worker:beta");
+  const fields = store.detail.summaryRows.map(([, v]) => v).join("\n");
+  assert.match(fields, /grep_files.*live.ts/);
+  assert.match(fields, /edit_file.*next.ts/);
+  assert.match(fields, /verify.*read_file/);
+  app.press("escape");
+  const tab = app.find("SWARM 2/2");
+  assert.ok(tab);
+  app.click(tab.x, tab.y);
+  assert.ok(app.find("2 tools: grep"));
+});
+
+test("worker satellites show MCP and native tools, inspect on hover and click, and preserve the camera", () => {
+  const { app, draw, hud, store, rect } = stageDemo();
+  const stage = draw(0);
+  const sats = stage.workerToolSats;
+  assert.deepEqual(sats.map(s => s.label).toSorted(), ["edit", "grep", "verify"]);
+  assert.deepEqual([...new Set(sats.map(s => s.worker.source))].toSorted(), ["mcp", "subagent"]);
+  for (const sat of sats) {
+    const tip = draw(0, { x: sat.cellX, y: sat.cellY }).hoverTip;
+    assert.ok(tip?.title.includes(sat.worker.id) && tip.title.includes(sat.tool.name));
+    assert.equal(tip.line1, `target ${sat.tool.target}`);
+    assert.ok(app.find(sat.label));
+    app.click(sat.cellX, sat.cellY);
+    assert.equal(store.detail?.title, `worker:${sat.worker.id}`);
+    app.press("escape");
+  }
+  const render = (workers: ComputedHud["workers"], reduced = true) => {
+    const surface = new PixelSurface();
+    surface.reset(rect.columns, rect.rows, 0);
+    const particles = new IsoParticleSystem();
+    const anchors = drawIsoHierarchyPixels(surface, new BrailleOverlay(), rect, { ...hud, workers },
+      hud.neonCtxRatio, [], 0, 0, reduced, { x: -1, y: -1 }, particles, true);
+    return { particles, anchors };
+  };
+  const quiet = render(hud.workers.map(w => ({ ...w, status: "thinking" })));
+  assert.deepEqual(quiet.anchors.workerToolSats, []);
+  assert.deepEqual(quiet.anchors.lead, stage.lead);
+  assert.deepEqual(quiet.anchors.route, stage.route);
+  assert.deepEqual(quiet.anchors.workers.map(w => [w.labelX, w.labelY, w.halfCols]),
+    stage.workers.map(w => [w.labelX, w.labelY, w.halfCols]));
+  const { particles } = render(hud.workers, false);
+  for (const { worker, tool } of sats) {
+    const channel = `${worker.swarmId}:${worker.id}:${tool.id}`;
+    const out = particles.liveDots.find(d => d.channel === `wk-sat-out-${channel}`);
+    const ret = particles.liveDots.find(d => d.channel === `wk-sat-ret-${channel}`);
+    assert.equal(out?.hue, PALETTE.astra);
+    assert.equal(ret?.hue, PALETTE.ok);
+    assert.deepEqual(out.to, ret.from);
+    assert.deepEqual(out.from, ret.to);
+    assert.ok(!particles.liveBirds.some(b => b.channel === `flock-wk-${worker.id}`));
+  }
+  const worker = sats[0]!.worker;
+  const activeTools = ["one", "two", "three", "four"].map(name => ({ name, id: name, ts: FIXED_NOW, target: "" }));
+  const many = render([{ ...worker, activeTools }, { ...worker, id: "legacy", activeTools: [], tool: "read_file" }], false);
+  assert.deepEqual(many.anchors.workerToolSats.map(s => s.label).toSorted(), ["one", "read", "three", "two"]);
+  assert.ok(many.particles.activeCount > 0);
+  assert.equal(many.particles.liveDots.filter(d => d.channel.startsWith("wk-sat-")).length, 8);
+  assert.ok(!many.particles.liveBirds.some(b => b.channel.startsWith("flock-wk-")));
+});
+
+test("live, completed, advisor and grandchild subagents expose nested model and tool spans", t => {
+  const dir = mkdtempSync(join(tmpdir(), "fx-hud-agents-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createInitialStore(baseOpts());
+  const load = (id: string, records: readonly object[]) => {
+    const path = join(dir, `${id}.jsonl`);
+    writeFileSync(path, records.map((record, i) => JSON.stringify({ kind: "item", ts: FIXED_NOW - 5000 + i, ...record })).join("\n"));
+    assert.ok(readSessionLog(id, "astra", "idle", store.sessionCache, path));
+  };
+  const agent = { state: "working", model: "astra", id: "test-agent", name: "builder", tool: "grep_files" };
+  const child = { ...agent, id: "test-nested", name: "nested", tool: "read_file" };
+  const advisor = { ...agent, id: "test-advisor", name: "advisor", model: "opus", tool: "review" };
+  const parent = { id: "test-tree", pid: 99, model: "test", state: "idle", title: "Parent",
+    createdAtMs: FIXED_NOW - 10_000, updatedAtMs: FIXED_NOW, workspaceRoot: dir,
+    agents: [{ ...agent, agents: [child] }, advisor] };
+  store.activeSessionId = parent.id;
+  store.liveSessions = [parent];
+  load(parent.id, [
+    { kind: "child_spawned", child: "test-closed", data: { agent: "archived" } },
+    { kind: "child_finished", child: "test-closed", outcome: "success", ts: FIXED_NOW - 200 },
+  ]);
+  const model = (finish: string) => ({ type: "model_call", data: { finish, failure: null, elapsed_ms: 100 } });
+  load("test-closed", [model("closed"),
+    { type: "tool_running", data: { tool_name: "shell", call_id: "cmd", arguments_json: JSON.stringify({ command: "build" }) } },
+    { type: "tool_result", data: { call_id: "cmd" } },
+  ]);
+  load(child.id, [model("nested")]);
+  load(agent.id, [model("builder")]);
+  load(advisor.id, [model("advisor")]);
+  const traces = computeHud(store, FIXED_NOW).unifiedTraces;
+  const archived = traces.find(t => t.title === "archived");
+  assert.equal(archived?.live, false);
+  assert.deepEqual(archived.children?.map(t => t.title), ["model closed", "shell build"]);
+  const counsel = traces.find(t => t.layer === "fable");
+  assert.equal(counsel?.kind, "advisor");
+  assert.deepEqual(counsel.children?.map(t => [t.layer, t.title]), [["fable", "model advisor"], ["fable", "review"]]);
+  const builder = traces.find(t => t.title === "builder");
+  assert.equal(builder?.live, true);
+  assert.deepEqual(builder.children?.map(t => t.title), ["model builder", "nested", "grep_files"]);
+  const nested = builder.children?.find(t => t.title === "nested");
+  assert.deepEqual(nested?.children?.map(t => t.title), ["model nested", "read_file"]);
+  const bundle = createHudAppBundle(store, baseOpts(), { now: () => FIXED_NOW });
+  const app = createTestApp({ ...bundle.options, columns: 56, rows: 90 });
+  app.settle();
+  const screen = app.screen().join("\n");
+  assert.match(screen, /∥ 2 parallel subagents/);
+  assert.match(screen, /├─ ▾ ◉ ● advisor/);
+  assert.match(screen, /│ ├─ ⚙ ● review/);
+  assert.match(screen, /│ └─ ◎ ✓ model advisor/);
+  assert.match(screen, /  ├─.*grep_files/);
+  assert.match(screen, /  │ ├─.*read_file/);
+  assert.match(screen, /  │ └─.*model nested/);
+  assert.match(screen, /  └─.*model builder/);
+  assert.match(screen, /archived.*\n.*├─.*shell build.*\n.*└─.*model closed/);
+});
+
+test("verify and concurrent tools keep their own results through worker completion", () => {
+  for (const event of ["done", "error"] satisfies HudEvent["event"][]) {
+    const store = createInitialStore(baseOpts());
+    const base: HudEvent = { id: "sw", worker_id: "build", layer: "astra", event: "tool_start", ts: FIXED_NOW - 1000 };
+    store.allEvents = [
+      { ...base, tool: "verify", call_id: "a", target: "first" },
+      { ...base, tool: "verify", call_id: "b", target: "second" },
+      { ...base, tool: "shell", target: "build" },
+      { ...base, event: "tool_end", tool: "verify", call_id: "a", ts: FIXED_NOW - 800, ok: false },
+      { ...base, event: "tool_end", tool: "verify", ts: FIXED_NOW - 700, ok: true },
+      { ...base, event: "tool_end", tool: "orphan", ts: FIXED_NOW - 600, ok: false },
+      { ...base, tool: "verify", target: "pending", ts: FIXED_NOW - 500 },
+      { ...base, event, ts: FIXED_NOW },
+    ];
+    const spans = computeHud(store, FIXED_NOW).unifiedTraces[0]?.children;
+    assert.deepEqual(spans?.map(t => [t.title, t.ok, t.durationMs]), [
+      ["verify first", false, 200], ["verify second", true, 300], ["orphan", false, null],
+      ["shell build", event === "done", 1000], ["verify pending", event === "done", 500],
+    ]);
+  }
+});
+
+test("demo verify ends on the next step", () => {
+  const store = createInitialStore(baseOpts());
+  seedDemoStore(store, FIXED_NOW);
+  stepDemoStore(store, 2, FIXED_NOW);
+  stepDemoStore(store, 3, FIXED_NOW + 500);
+  const rex = computeHud(store, FIXED_NOW + 500).unifiedTraces.find(t => t.title.startsWith("rex:"));
+  assert.equal(rex?.children?.find(t => t.title.startsWith("verify"))?.ok, true);
+  assert.equal(rex?.title, "rex: thinking");
+});
+
+test("collapsing a live worker keeps its tools hidden when it finishes", () => {
+  const { app, store } = swarmTraceApp();
+  const row = app.find("beta: ");
+  assert.ok(row);
+  app.click(app.screen()[row.y]!.indexOf("▾"), row.y);
+  store.allEvents.push({ id: "batch", worker_id: "beta", layer: "astra", event: "done", ts: FIXED_NOW });
+  app.resize(57, 62);
+  app.settle();
+  assert.match(app.screen().join("\n"), /▸ .*beta verified.*\(4\)/);
+  assert.equal(app.find("done.ts"), null);
+});
+
+test("file provenance includes completed edits nested under workers", () => {
+  const { store } = swarmTraceApp();
+  store.allEvents.push({ id: "batch", worker_id: "beta", layer: "astra", event: "done", ts: FIXED_NOW });
+  const traces = artifactTraces(computeHud(store, FIXED_NOW), "src/next.ts");
+  assert.deepEqual(traces.map(t => t.title), ["edit_file next.ts"]);
+});
+
+test("cost and worker starts survive more than 5000 tool events", () => {
+  const store = createInitialStore(baseOpts());
+  const base: HudEvent = { id: "batch", layer: "astra", event: "start", ts: FIXED_NOW - 6000 };
+  pushEventToStore(store, { ...base, summary: "one,two,three" }, FIXED_NOW, false);
+  pushEventToStore(store, { ...base, worker_id: "one", event: "done", cost_usd: 1.25 }, FIXED_NOW, false);
+  pushEventToStore(store, { ...base, worker_id: "two", event: "error", cost_usd: 0.25 }, FIXED_NOW, false);
+  for (let i = 0; i < 5200; i += 1) {
+    pushEventToStore(store, { ...base, ts: base.ts + i, worker_id: "three", tool: "read_file",
+      event: i % 2 === 0 ? "tool_start" : "tool_end" }, FIXED_NOW, false);
+  }
+  const hud = computeHud(store, FIXED_NOW);
+  assert.equal(hud.astraCost, 1.5);
+  assert.equal(hud.mcp.astraRuns, 1);
+  assert.ok(store.allEvents.length <= 5000);
+  assert.equal(store.allEvents.at(-1)?.ts, base.ts + 5199);
+});
+
+test("finished snapshot links retain outcomes and stop at a child session cycle", t => {
+  const dir = mkdtempSync(join(tmpdir(), "fx-hud-cycle-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createInitialStore(baseOpts());
+  store.activeSessionId = "cycle-root";
+  store.liveSessions = [{ id: "cycle-root", pid: 99, model: "test", state: "idle", title: "Root",
+    createdAtMs: FIXED_NOW - 10_000, updatedAtMs: FIXED_NOW, workspaceRoot: dir, agents: [] }];
+  for (const [parent, child] of [["cycle-root", "cycle-a"], ["cycle-a", "cycle-b"], ["cycle-b", "cycle-a"]] satisfies [string, string][]) {
+    const path = join(dir, `${parent}.jsonl`);
+    const records = [
+      { kind: "child_spawned", child, data: { agent: child }, ts: FIXED_NOW - 500 },
+      { kind: "snapshot", state: { children: [{ id: child, finished_at: FIXED_NOW - 200, outcome: "failed" }] } },
+      ...(parent === "cycle-root" ? [{ kind: "child_finished", child, ts: FIXED_NOW - 100 }] : []),
+    ];
+    writeFileSync(path, records.map(r => JSON.stringify(r)).join("\n"));
+    assert.ok(readSessionLog(parent, "astra", "idle", store.sessionCache, path));
+  }
+  const traces = computeHud(store, FIXED_NOW).unifiedTraces;
+  assert.deepEqual(traces.map(t => [t.title, t.ok]), [["cycle-a", false]]);
+  const children = traces[0]?.children;
+  assert.deepEqual(children?.map(t => [t.title, t.ok, t.ts]), [["cycle-b", false, FIXED_NOW - 200]]);
+  assert.deepEqual(children?.[0]?.children, []);
 });

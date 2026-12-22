@@ -1,15 +1,14 @@
 import { existsSync, watch, type FSWatcher } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { createTestApp, runApp } from "tui";
 import { agentServer } from "tui/agent";
 import { HUD_EVENTS_PATH } from "./src/hud-events.ts";
 import { createHudAppBundle } from "./src/app.ts";
-import { computeHud, createInitialStore, ingestNewEvents } from "./src/data.ts";
+import { computeHud, createInitialStore, ingestNewEvents, selectedSession, sessionDirectory } from "./src/data.ts";
 import { seedDemoStore, stepDemoStore } from "./src/demo.ts";
 import { enrichPrCandidates } from "./src/pr-enrichment.ts";
 import { pollRexAndFx, startRexEventStream } from "./src/rex.ts";
-import type { CliOptions, DockMode } from "./src/types.ts";
+import type { CliOptions, DockMode, LiveSubagent } from "./src/types.ts";
 
 const parseIntFlag = (argv: ReadonlyArray<string>, prefix: string): number | undefined => {
   const found = argv.find((arg) => arg.startsWith(prefix));
@@ -91,8 +90,7 @@ const main = async (): Promise<void> => {
   }
 
   let watcher: FSWatcher | null = null;
-  let logWatcher: FSWatcher | null = null;
-  let watchedSessionId: string | null = null;
+  const logWatchers = new Map<string, FSWatcher>();
   let pollInterval: ReturnType<typeof setInterval> | null = null;
   let tickInterval: ReturnType<typeof setInterval> | null = null;
   let demoInterval: ReturnType<typeof setInterval> | null = null;
@@ -100,31 +98,37 @@ const main = async (): Promise<void> => {
   let appHandle: ReturnType<typeof runApp> | null = null;
   let cleanedUp = false;
 
-  const ensureLogWatcher = (): void => {
-    const nextId = store.pinnedSessionId ?? store.activeSessionId ?? store.liveSessions[0]?.id ?? null;
-    if (nextId === watchedSessionId) {
-      return;
+  const ensureLogWatchers = (): void => {
+    if (cleanedUp) return;
+    const active = selectedSession(store);
+    const selected = new Set<string>();
+    const collect = (session: { id: string; agents?: readonly LiveSubagent[] }): void => {
+      if (!session.id || selected.has(session.id)) return;
+      selected.add(session.id);
+      for (const child of session.agents ?? []) collect(child);
+    };
+    if (active) collect(active);
+    for (const [id, watcher] of logWatchers) {
+      if (selected.has(id)) continue;
+      watcher.close();
+      logWatchers.delete(id);
     }
-    if (logWatcher) {
-      logWatcher.close();
-      logWatcher = null;
-    }
-    watchedSessionId = nextId;
-    if (!nextId) {
-      return;
-    }
-    const sessDir = join(homedir(), ".fx", "sessions", "v2", nextId);
-    if (!existsSync(sessDir)) {
-      return;
-    }
-    try {
-      logWatcher = watch(sessDir, (_eventType, filename) => {
-        if (!filename || filename === "log.jsonl") {
-          appHandle?.redraw();
-        }
-      });
-    } catch {
-      logWatcher = null;
+    for (const id of selected) {
+      if (logWatchers.has(id)) continue;
+      const dir = sessionDirectory(id);
+      if (!dir || !existsSync(dir)) continue;
+      try {
+        const logWatcher = watch(dir, (_eventType, filename) => {
+          if (!filename || filename === "log.jsonl") appHandle?.redraw();
+        });
+        logWatcher.on("error", () => {
+          logWatcher.close();
+          if (logWatchers.get(id) === logWatcher) logWatchers.delete(id);
+        });
+        logWatchers.set(id, logWatcher);
+      } catch {
+        // A session directory can disappear between the poll and watch.
+      }
     }
   };
 
@@ -133,10 +137,8 @@ const main = async (): Promise<void> => {
       return;
     }
     cleanedUp = true;
-    if (logWatcher) {
-      logWatcher.close();
-      logWatcher = null;
-    }
+    for (const logWatcher of logWatchers.values()) logWatcher.close();
+    logWatchers.clear();
     if (pollInterval) {
       clearInterval(pollInterval);
     }
@@ -212,7 +214,7 @@ const main = async (): Promise<void> => {
       polling = true;
       void pollRexAndFx(store, () => cleanupAndExit(0)).finally(() => {
         polling = false;
-        ensureLogWatcher();
+        ensureLogWatchers();
         appHandle?.redraw();
         if (pollQueued) {
           pollQueued = false;
@@ -221,7 +223,7 @@ const main = async (): Promise<void> => {
       });
     };
 
-    ensureLogWatcher();
+    ensureLogWatchers();
     rexStream = startRexEventStream(triggerPoll);
     pollInterval = setInterval(triggerPoll, 800);
     // 250ms fallback tail check + 1Hz elapsed/clock tick

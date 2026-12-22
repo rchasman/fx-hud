@@ -37,6 +37,8 @@ export interface JevLaneCounts {
 export interface HudEvent {
   readonly ts: number;
   readonly fx_pid?: number;
+  readonly call_id?: string;
+  readonly session_id?: string;
   readonly layer: HudLayer;
   readonly event: HudEventKind;
   readonly id: string;

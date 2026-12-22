@@ -176,6 +176,30 @@ export const seedDemoStore = (store: HudStore, nowMs: number): void => {
   store.sessionCache.set(DEMO_SESSION_ID, leadSnap);
   store.sessionCache.set(secondarySession.id, secondarySnap);
 
+  store.sessionCache.set("demo-ag-scout", {
+    mtimeMs: nowMs, size: 8_400, model: "openai/gpt-6.3-astra-fast", fastMode: true, effort: "medium",
+    phase: "tool", phaseSinceMs: nowMs - 1_100, activeTool: "grep_files", activeToolTarget: "BrailleOverlay",
+    activeTools: [{ id: "demo-scout-t1", name: "grep_files", target: "BrailleOverlay", ts: nowMs - 1_100 }],
+    recentTools: ["read_file", "grep_files"], modifiedFiles: [], turnNumber: 1, lastContextTokens: 42_000,
+    costUsd: 0.18, usage: { input_tokens: 42_000, output_tokens: 1_150, cache_read_tokens: 28_000 },
+    leadSpans: [
+      { id: "demo-scout-model", kind: "model", turn: 1, ts: nowMs - 3_000, ok: true,
+        title: "model tool_calls", target: "ctx 42k", durationMs: 1_700, costUsd: 0.18 },
+      { id: "demo-scout-read", kind: "tool", turn: 1, toolName: "read_file", ts: nowMs - 1_800, ok: true,
+        title: "read_file src/iso-stage.ts", target: "src/iso-stage.ts", durationMs: 430, costUsd: 0 },
+    ],
+    tokensPerSec: null, burnRatePerMin: null, turnsTo80Pct: null,
+  });
+
+  const toolPair = (worker_id: string, tool: string, target: string, agoMs: number, duration_ms: number): HudEvent[] => {
+    const ts = nowMs - agoMs;
+    const start: HudEvent = {
+      ts, fx_pid: DEMO_PID, cwd: session.workspaceRoot, layer: "astra", id: "demo-swarm-1",
+      worker_id, tool, target, call_id: `demo-${worker_id}-${tool}`, event: "tool_start",
+    };
+    return [start, { ...start, event: "tool_end", ts: ts + duration_ms, duration_ms, ok: true }];
+  };
+
   const historyEvents: ReadonlyArray<HudEvent> = [
     {
       ts: nowMs - 185_000,
@@ -246,6 +270,9 @@ export const seedDemoStore = (store: HudStore, nowMs: number): void => {
       worker_count: 5,
       summary: "pixel,layout,trace,rex,tests",
     },
+    ...toolPair("pixel", "read_file", "src/pixel-engine.ts", 43_000, 260),
+    ...toolPair("pixel", "edit_file", "src/pixel-engine.ts", 40_000, 570),
+    ...toolPair("pixel", "verify", "node --test", 37_000, 2_740),
     {
       ts: nowMs - 34_000,
       fx_pid: DEMO_PID,
@@ -282,6 +309,7 @@ export const seedDemoStore = (store: HudStore, nowMs: number): void => {
       summary: "verified",
       ok: true,
     },
+    ...toolPair("trace", "grep_files", "TraceItem", 15_000, 310),
     {
       ts: nowMs - 12_000,
       fx_pid: DEMO_PID,
@@ -413,14 +441,16 @@ export const stepDemoStore = (store: HudStore, stepIndex: number, nowMs: number)
       nowMs,
       true,
     );
-  } else if (phaseMod === 2) {
+  } else if (phaseMod === 2 || phaseMod === 3) {
     pushEventToStore(
       store,
       {
         ts: nowMs,
         fx_pid: DEMO_PID,
         layer: "astra",
-        event: "tool_start",
+        event: phaseMod === 2 ? "tool_start" : "tool_end",
+        call_id: `demo-verify-${stepIndex - phaseMod}`,
+        ok: phaseMod === 3 ? true : undefined,
         id: "demo-swarm-1",
         worker_id: "rex",
         cwd: "/workspace/fx-hud",
